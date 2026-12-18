@@ -85,7 +85,7 @@ export function SessionPanelTeamActions({ sessionId }: { readonly sessionId: str
   return <span>{done}/{team.tasks.length}</span>
 }
 
-/** Report teams once. The host already tracks each member as a subagent. */
+/** Report teams once. Only DSH members have host subagent sessions. */
 export function createTeamSessionActivitySource(title: () => string) {
   return {
     id: 'agent-teams',

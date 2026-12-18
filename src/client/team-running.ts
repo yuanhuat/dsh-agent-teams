@@ -277,11 +277,48 @@ export function collapseFeedMessages(
 
 /** Minimal staged-member fields tracked for 3-way conflict reapplication. */
 export interface StagedMemberDraftFields {
+  readonly backend?: ActivityMember['backend']
+  readonly sandbox?: ActivityMember['sandbox']
   readonly role: string
   readonly provider: string
   readonly model: string
   readonly reasoningEffort: string
   readonly executionPrompt: string
+}
+
+/** Only DSH members can receive catalog routes, even when the provider is named codex. */
+export function dshModelMembers(members: readonly ActivityMember[]): ActivityMember[] {
+  return members.filter((member) => member.status !== 'removed' && member.backend !== 'codex')
+}
+
+/** The editable fields are also the payload of an individual update_member request. */
+export function stagedMemberDraft(member: ActivityMember): StagedMemberDraftFields {
+  const codex = member.backend === 'codex'
+  return {
+    backend: member.backend ?? 'dsh',
+    ...codex ? { sandbox: member.sandbox ?? 'read-only' } : {},
+    role: member.role,
+    provider: codex ? 'codex' : member.provider ?? '',
+    model: member.model ?? '',
+    reasoningEffort: member.reasoningEffort ?? '',
+    executionPrompt: member.executionPrompt ?? '',
+  }
+}
+
+/** A backend change requires an explicit model in the new namespace. */
+export function switchStagedBackend(
+  draft: StagedMemberDraftFields,
+  backend: 'dsh' | 'codex',
+  baseline: StagedMemberDraftFields,
+): StagedMemberDraftFields {
+  const route = backend === (baseline.backend ?? 'dsh') ? baseline : {
+    backend,
+    ...backend === 'codex' ? { sandbox: 'read-only' as const } : {},
+    provider: backend === 'codex' ? 'codex' : '',
+    model: '',
+    reasoningEffort: '',
+  }
+  return { ...route, role: draft.role, executionPrompt: draft.executionPrompt }
 }
 
 /**
@@ -294,12 +331,24 @@ export function reapplyStagedMemberDraft(
   draft: StagedMemberDraftFields,
   latest: StagedMemberDraftFields,
 ): StagedMemberDraftFields {
-  return {
+  const text = {
     role: draft.role !== baseline.role ? draft.role : latest.role,
+    executionPrompt: draft.executionPrompt !== baseline.executionPrompt ? draft.executionPrompt : latest.executionPrompt,
+  }
+  // Never merge a sandbox or a model from one backend into the other.
+  if ((draft.backend ?? 'dsh') !== (baseline.backend ?? 'dsh')) return { ...draft, ...text }
+  if ((latest.backend ?? 'dsh') !== (baseline.backend ?? 'dsh')) {
+    const changedRoute = draft.provider !== baseline.provider || draft.model !== baseline.model
+      || draft.reasoningEffort !== baseline.reasoningEffort || draft.sandbox !== baseline.sandbox
+    return { ...changedRoute ? draft : latest, ...text }
+  }
+  return {
+    ...latest,
+    ...text,
+    ...draft.sandbox !== baseline.sandbox ? { sandbox: draft.sandbox } : {},
     provider: draft.provider !== baseline.provider ? draft.provider : latest.provider,
     model: draft.model !== baseline.model ? draft.model : latest.model,
     reasoningEffort: draft.reasoningEffort !== baseline.reasoningEffort ? draft.reasoningEffort : latest.reasoningEffort,
-    executionPrompt: draft.executionPrompt !== baseline.executionPrompt ? draft.executionPrompt : latest.executionPrompt,
   }
 }
 

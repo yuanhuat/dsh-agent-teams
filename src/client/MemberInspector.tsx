@@ -16,6 +16,7 @@ import {
   type ActivityTeam,
 } from './activity-monitor.ts'
 import type { AgentTeamsTranslate } from './locales.ts'
+import { memberBackendLabel } from './activity-model.ts'
 import {
   contextPressurePercent,
   formatDurationMs,
@@ -70,6 +71,9 @@ export function MemberInspector({
   const [error, setError] = useState('')
 
   const editable = !readOnly && !historic && team.phase === 'running' && team.halted !== true
+  const codex = member.backend === 'codex'
+  const hasSession = !codex && member.id !== ''
+  const canSteer = editable && (!codex || member.currentTask !== '')
   const activeRoute = member.provider && member.model
     ? `${member.provider}/${member.model}`
     : (member.model ?? '')
@@ -94,6 +98,7 @@ export function MemberInspector({
   }
 
   const handleCompact = async (): Promise<void> => {
+    if (!hasSession) return
     setCompacting(true)
     setError('')
     setFeedback('')
@@ -135,7 +140,7 @@ export function MemberInspector({
   const handleSteer = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
     const content = steerText.trim()
-    if (content === '' || sending) return
+    if (!canSteer || content === '' || sending) return
     setSending(true)
     setError('')
     setFeedback('')
@@ -147,9 +152,11 @@ export function MemberInspector({
         content,
       })
       setSteerText('')
-      setFeedback(result['selectiveWake'] === true
-        ? t('inspector.steerSelective', { name: member.name })
-        : t('inspector.steerSent', { name: member.name }))
+      setFeedback(codex
+        ? t('inspector.codexQueued', { name: member.name })
+        : result['selectiveWake'] === true
+          ? t('inspector.steerSelective', { name: member.name })
+          : t('inspector.steerSent', { name: member.name }))
       notifyRefresh()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err))
@@ -169,7 +176,7 @@ export function MemberInspector({
           {member.role !== '' && <span className={css.role}>{member.role}</span>}
         </div>
         <div className={css.headerActions}>
-          {member.id !== '' && (
+          {hasSession && (
             <button
               type="button"
               className={css.btn}
@@ -178,7 +185,7 @@ export function MemberInspector({
               {t('inspector.openMain')}
             </button>
           )}
-          {member.id !== '' && onOpenSidePane !== undefined && (
+          {hasSession && onOpenSidePane !== undefined && (
             <button
               type="button"
               className={css.btn}
@@ -187,7 +194,7 @@ export function MemberInspector({
               {t('inspector.openSide')}
             </button>
           )}
-          {editable && member.id !== '' && (
+          {editable && hasSession && (
             <button
               type="button"
               className={css.btn}
@@ -206,10 +213,17 @@ export function MemberInspector({
 
       <div className={css.metaGrid}>
         <div className={css.metaCard}>
+          <span className={css.metaLabel}>{t('plan.member.backend')}</span>
+          <span className={css.metaValue}>
+            {memberBackendLabel(member)}
+            {member.activity === 'working' && <span className={css.badge}>{t('member.state.working')}</span>}
+          </span>
+        </div>
+        <div className={css.metaCard}>
           <span className={css.metaLabel}>{t('inspector.model')}</span>
           <span className={css.metaValue}>
             {activeRoute || '—'}
-            {member.reasoningEffort ? ` · ${member.reasoningEffort}` : ''}
+            {' · '}{member.reasoningEffort || t('plan.member.defaultEffort')}
             {member.routeSource === 'manual' && <span className={css.badge}>{t('inspector.routeManual')}</span>}
             {member.fallbackActive === true && <span className={`${css.badge} ${css.badgeWarn}`}>{t('inspector.routeFallback')}</span>}
           </span>
@@ -329,13 +343,14 @@ export function MemberInspector({
         )}
       </div>
 
-      {editable && (
+      {codex && <p className={css.statusNote}>{t('inspector.codexHint')}</p>}
+      {canSteer && (
         <form className={css.steerForm} onSubmit={(event) => { void handleSteer(event) }}>
           <input
             type="text"
             value={steerText}
             disabled={sending}
-            placeholder={t('inspector.steerPlaceholder', { name: member.name })}
+            placeholder={t(codex ? 'inspector.codexPlaceholder' : 'inspector.steerPlaceholder', { name: member.name })}
             onChange={(event) => { setSteerText(event.target.value) }}
           />
           <button type="submit" className={css.btn} disabled={sending || steerText.trim() === ''}>

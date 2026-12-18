@@ -989,6 +989,12 @@ function isFiniteNumber(value: unknown): value is number {
 /** Validate one member record at the durable JSON boundary. */
 function isTeamMember(value: unknown): value is TeamMember {
   if (!isRecord(value)) return false
+  if (value.backend !== undefined && value.backend !== 'dsh' && value.backend !== 'codex') return false
+  if (value.backend === 'codex' && (value.id !== '' || value.provider !== 'codex' || !isOptionalNonBlankString(value.model)
+    || !value.model || value.toolPolicy !== undefined || value.toolFilter !== undefined || value.fallback !== undefined)) return false
+  if (value.sandbox !== undefined && (value.backend !== 'codex' || !['read-only', 'workspace-write'].includes(String(value.sandbox)))) return false
+  if (value.codexWriteGrants !== undefined && (value.backend !== 'codex' || !Array.isArray(value.codexWriteGrants)
+    || !value.codexWriteGrants.every(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)))) return false
   return typeof value['id'] === 'string'
     && typeof value['name'] === 'string'
     && value['name'].trim() !== ''

@@ -14,6 +14,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
+import { stopCodexMember, codexRunning } from './codex-runtime.ts'
 import {
   agentTeamsSource,
   drainMemberChildren,
@@ -36,6 +37,7 @@ import {
   CAPTAIN_KEY,
   createMessage,
   effectiveRuntimeControl,
+  isMemberAdmitted,
   markMailboxDelivered,
   PROCESS_RUNTIME_OWNER_ID,
   readTeam,
@@ -135,7 +137,12 @@ function assertExpectedRevision(team: TeamState, expectedRevision: number | unde
 
 function hasLiveWorkingMembers(ctx: Context, team: TeamState): boolean {
   for (const member of team.members) {
-    if (member.status === 'removed' || member.id === '') continue
+    if (member.status === 'removed') continue
+    if (member.backend === 'codex') {
+      if (codexRunning(team, member)) return true
+      continue
+    }
+    if (member.id === '') continue
     const live = ctx.agents.get(member.id as SessionId)
     if (live !== undefined && live.status === 'running' && !isMaintenanceActivation(ctx.subagents, member.id as SessionId)) {
       return true
@@ -183,9 +190,14 @@ export async function pauseTeamWork(input: PauseTeamInput): Promise<PauseTeamRes
     if (fresh.halted === true) throw new RuntimeControlError(409, 'team is already halted; resume it first')
     assertExpectedRevision(fresh, expectedRevision)
     const current = effectiveRuntimeControl(fresh)
+    if (current.status === 'pausing') {
+      throw new RuntimeControlError(409, 'team is already pausing; wait for the drain to finish', current.revision)
+    }
     if (current.status === 'paused' && !hasLiveWorkingMembers(ctx, fresh)) {
-      // Persist restarted-owner adoption if needed so revision/ownerId stay durable.
-      if (fresh.runtimeControl?.status !== 'paused' || fresh.runtimeControl.ownerId !== PROCESS_RUNTIME_OWNER_ID) {
+      // After a restart, a persisted working status cannot establish CLI liveness.
+      const stale = fresh.members.filter(member => member.backend === 'codex' && member.status === 'working')
+      if (fresh.runtimeControl?.status !== 'paused' || fresh.runtimeControl.ownerId !== PROCESS_RUNTIME_OWNER_ID || stale.length > 0) {
+        for (const member of stale) member.status = 'idle'
         const now = Date.now()
         fresh.runtimeControl = {
           status: 'paused',
@@ -199,14 +211,13 @@ export async function pauseTeamWork(input: PauseTeamInput): Promise<PauseTeamRes
       }
       const rc = fresh.runtimeControl!
       return {
-        alreadyPaused: true,
+        alreadyPaused: true as const,
         teamName: fresh.name,
         captainSessionId: fresh.captainSessionId,
         status: rc.status,
         revision: rc.revision,
         epoch: rc.epoch,
         pausedAt: rc.pausedAt ?? rc.updatedAt,
-        members: [] as TeamMember[],
       }
     }
     const now = Date.now()
@@ -222,16 +233,14 @@ export async function pauseTeamWork(input: PauseTeamInput): Promise<PauseTeamRes
     }
     await writeTeam(stateRoot, fresh)
     return {
-      alreadyPaused: false,
+      alreadyPaused: false as const,
       teamName: fresh.name,
       captainSessionId: fresh.captainSessionId,
       status: 'pausing' as TeamRuntimeControlStatus,
       revision: nextRevision,
       epoch: nextEpoch,
       pausedAt: now,
-      members: fresh.members
-        .filter(member => member.id !== '' && member.status !== 'removed')
-        .map(member => ({ ...member })),
+      team: fresh,
     }
   })
 
@@ -250,17 +259,33 @@ export async function pauseTeamWork(input: PauseTeamInput): Promise<PauseTeamRes
 
   const liveCaptain = input.captain ?? ctx.agents.get(prepared.captainSessionId as SessionId)
   // Abort the captain turn immediately with `{ kind: 'user' }` (never `'disposed'`).
-  liveCaptain?.cancel({ kind: 'user' }, { keepInbox: true })
+  try {
+    liveCaptain?.cancel({ kind: 'user' }, { keepInbox: true })
+  } catch {
+    // Still drain all members and retry captain cancellation below.
+  }
 
   const anchor = liveCaptain?.id === prepared.captainSessionId
     ? liveCaptain
     : ctx.agents.get(prepared.captainSessionId as SessionId)
 
-  const memberErrors: Record<string, string> = {}
-  if (prepared.members.length > 0) {
+  const memberErrors: Record<string, string> = Object.create(null)
+  // A CLI run has no Harness session. Drain outside the team lock so its
+  // settlement can acquire the same lock, even if the UI request disconnected.
+  const members = prepared.team.members.filter(member => member.status !== 'removed')
+  const cliDrain = Promise.all(members.filter(member => member.backend === 'codex').map(async member => {
+    try {
+      await stopCodexMember(prepared.team, member)
+    } catch {
+      memberErrors[member.name] = 'Could not confirm Codex CLI shutdown. Retry pause.'
+      ctx.logger.warn(`agent-teams: Codex CLI pause drain failed for member "${member.name}"`)
+    }
+  }))
+  const children = members.filter(member => member.backend !== 'codex' && member.id !== '')
+  if (children.length > 0) {
     // Drain each spawned member individually so one teardown failure is isolated
     // and surfaced accurately in `memberErrors` rather than hiding other drains.
-    for (const member of prepared.members) {
+    for (const member of children) {
       if (signal?.aborted === true) break
       const liveMember = ctx.agents.get(member.id as SessionId)
       if (liveMember !== undefined && !isMaintenanceActivation(ctx.subagents, member.id as SessionId)) {
@@ -279,23 +304,36 @@ export async function pauseTeamWork(input: PauseTeamInput): Promise<PauseTeamRes
       }
     }
   }
+  await cliDrain
 
   // Close out any trailing `subagent-settled` notification emitted while draining
   // children, then wait briefly for captain quiescence.
   if (liveCaptain !== undefined) {
-    liveCaptain.cancel({ kind: 'user' }, { keepInbox: true })
-    await waitForIdleBounded(liveCaptain)
+    try {
+      liveCaptain.cancel({ kind: 'user' }, { keepInbox: true })
+      await waitForIdleBounded(liveCaptain)
+    } catch {
+      memberErrors[CAPTAIN_KEY] = 'Could not confirm captain pause.'
+    }
   }
 
-  const hasErrors = Object.keys(memberErrors).length > 0
   const finalized = await withTeamLock(teamLockKey(stateRoot, teamId), async () => {
     const fresh = await readTeam(stateRoot, teamId)
     if (fresh === undefined) throw new RuntimeControlError(404, `team "${teamId}" not found`)
+    const current = effectiveRuntimeControl(fresh)
+    if (current.status !== 'pausing' || current.epoch !== prepared.epoch || fresh.captainSessionId !== prepared.captainSessionId) {
+      throw new RuntimeControlError(409, 'pause was superseded by another operation', current.revision)
+    }
     for (const member of fresh.members) {
       if (member.status === 'removed') continue
+      if (member.backend === 'codex' && codexRunning(fresh, member)) {
+        memberErrors[member.name] = 'Codex CLI is still running. Retry pause.'
+        member.status = 'working'
+        continue
+      }
       member.status = 'idle'
     }
-    const current = effectiveRuntimeControl(fresh)
+    const hasErrors = Object.keys(memberErrors).length > 0
     const now = Date.now()
     const status: TeamRuntimeControlStatus = hasErrors ? 'partial' : 'paused'
     const revision = current.revision + 1
@@ -315,6 +353,7 @@ export async function pauseTeamWork(input: PauseTeamInput): Promise<PauseTeamRes
     return { status, revision, epoch: prepared.epoch, pausedAt: prepared.pausedAt }
   })
 
+  const hasErrors = finalized.status === 'partial'
   return {
     ok: !hasErrors,
     teamId,
@@ -353,6 +392,17 @@ export interface SwitchTeamModelsResult {
   readonly members: readonly { readonly memberName: string; readonly provider: string; readonly model: string; readonly reasoningEffort?: string }[]
 }
 
+function requireSwitchableMember(team: TeamState, name: string): TeamMember {
+  const member = team.members.find(candidate => candidate.name === name && candidate.status !== 'removed')
+  if (member === undefined) {
+    throw new RuntimeControlError(404, `active member "${name}" not found in team "${team.name}"`, effectiveRuntimeControl(team).revision)
+  }
+  if (member.backend === 'codex') {
+    throw new RuntimeControlError(409, `Codex CLI member "${name}" does not support DSH model switching`, effectiveRuntimeControl(team).revision)
+  }
+  return member
+}
+
 /**
  * Switch captain and/or member models and reasoning efforts while a team is
  * durably paused (and zero non-maintenance members are actively running).
@@ -361,6 +411,15 @@ export async function switchTeamModels(input: SwitchTeamModelsInput): Promise<Sw
   const { ctx, selections, stateRoot, teamId, expectedRevision, captainModel, members = [], signal } = input
   if (captainModel === undefined && members.length === 0) {
     throw new RuntimeControlError(400, 'at least one captain or member model update is required')
+  }
+
+  // Reject the entire batch before looking up any CLI model in the DSH registry.
+  const initialTeam = await readTeam(stateRoot, teamId)
+  if (initialTeam === undefined) throw new RuntimeControlError(404, `team "${teamId}" not found`)
+  for (const item of members) {
+    const name = item.memberName.trim()
+    if (name === '') throw new RuntimeControlError(400, 'memberName must not be empty')
+    requireSwitchableMember(initialTeam, name)
   }
 
   // Pre-validate every requested route against the host LLM registry before
@@ -376,7 +435,6 @@ export async function switchTeamModels(input: SwitchTeamModelsInput): Promise<Sw
   const resolvedMembers: { readonly memberName: string; readonly target: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string } }[] = []
   for (const item of members) {
     const memberName = item.memberName.trim()
-    if (memberName === '') throw new RuntimeControlError(400, 'memberName must not be empty')
     try {
       const target = await resolveModelSwitchTarget(ctx, item, signal)
       resolvedMembers.push({ memberName, target })
@@ -387,8 +445,6 @@ export async function switchTeamModels(input: SwitchTeamModelsInput): Promise<Sw
 
   // Resolve/attach captain outside the team lock if needed for captain model
   // switch or for DSH 0.2.3+ `subagents.selectModel()` on spawned members.
-  const initialTeam = await readTeam(stateRoot, teamId)
-  if (initialTeam === undefined) throw new RuntimeControlError(404, `team "${teamId}" not found`)
   const needsCaptainForSpawnedMembers = resolvedMembers.some(item => (
     initialTeam.members.some(member => member.name === item.memberName && member.status !== 'removed' && member.id !== '')
   ))
@@ -425,13 +481,11 @@ export async function switchTeamModels(input: SwitchTeamModelsInput): Promise<Sw
       throw new RuntimeControlError(409, 'captain session is still running; wait for pause to settle before switching its model', current.revision)
     }
 
-    // Verify all named members exist and are not removed before mutating any.
-    for (const item of resolvedMembers) {
-      const member = fresh.members.find(candidate => candidate.name === item.memberName && candidate.status !== 'removed')
-      if (member === undefined) {
-        throw new RuntimeControlError(404, `active member "${item.memberName}" not found in team "${fresh.name}"`, current.revision)
-      }
-    }
+    // Recheck the whole roster under lock before mutating any session.
+    const changes = resolvedMembers.map(item => ({
+      member: requireSwitchableMember(fresh, item.memberName),
+      target: item.target,
+    }))
 
     const updatedMembers: { readonly memberName: string; readonly provider: string; readonly model: string; readonly reasoningEffort?: string }[] = []
     let updatedCaptain: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string } | undefined
@@ -453,10 +507,9 @@ export async function switchTeamModels(input: SwitchTeamModelsInput): Promise<Sw
         mapSwitchError(error)
       }
     }
-    for (const item of resolvedMembers) {
-      const member = fresh.members.find(candidate => candidate.name === item.memberName && candidate.status !== 'removed')!
+    for (const { member, target } of changes) {
       try {
-        const applied = await applyMemberModelSwitch(ctx, selections, leadCaptain, member, item.target, signal)
+        const applied = await applyMemberModelSwitch(ctx, selections, leadCaptain, member, target, signal)
         updatedMembers.push({ memberName: member.name, ...applied })
       } catch (error: unknown) {
         mapSwitchError(error)
@@ -526,6 +579,9 @@ export interface ResumeTeamResult {
 }
 
 function memberResumePrompt(team: TeamState, member: TeamMember, task: TeamTask): string {
+  // The CLI runtime builds its own task snapshot. Keep the attempt capability
+  // in the dispatch argument and DSH-only instructions out of the CLI prompt.
+  if (member.backend === 'codex') return 'The user explicitly resumed this task. Continue from the preserved progress.'
   const route = effectiveMemberRoute(member)
   const routeNote = route.provider !== '' && route.model !== ''
     ? ` Your active model route is ${route.provider}/${route.model}${route.reasoningEffort ? ` (reasoning: ${route.reasoningEffort})` : ''}.`
@@ -576,6 +632,17 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
       }
     }
     assertExpectedRevision(fresh, expectedRevision)
+
+    // A partial resume can legitimately have live, already-admitted runs.
+    // A failed pause must never be treated as one of those receipts.
+    for (const member of fresh.members) {
+      if (member.backend !== 'codex' || member.status === 'removed' || isMemberAdmitted(fresh, member.name)) continue
+      const failedDrain = current.status === 'partial' && current.resume === undefined
+        && Object.hasOwn(current.memberErrors ?? {}, member.name)
+      if (failedDrain || codexRunning(fresh, member)) {
+        throw new RuntimeControlError(409, `Codex CLI member "${member.name}" has not confirmed shutdown. Finish pausing before resuming.`, current.revision)
+      }
+    }
 
     // Handle legacy halted team cleanly.
     if (fresh.halted === true) {
@@ -635,6 +702,7 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
       ? current.activeMemberNames.filter(name => {
         if (!eligibleMemberNames.includes(name)) return false
         const member = fresh.members.find(candidate => candidate.name === name && candidate.status !== 'removed')
+        if (member?.backend === 'codex') return codexRunning(fresh, member)
         return member !== undefined && member.id !== '' && ctx.agents.get(member.id as SessionId)?.status === 'running'
       })
       : []
@@ -707,12 +775,23 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
     }
   }
 
+  // A pause may take over while the captain attaches or a dispatch settles.
+  // Late resume receipts must not reopen admission or undo the new epoch.
+  const currentResume = (fresh: TeamState) => {
+    const current = effectiveRuntimeControl(fresh)
+    if (current.status !== 'resuming' || current.epoch !== prepared.epoch || current.resume?.requestId !== requestId
+      || fresh.captainSessionId !== teamSnapshot.captainSessionId || fresh.halted === true) {
+      throw new RuntimeControlError(409, 'resume was superseded by another operation', current.revision)
+    }
+    return current
+  }
+
   if (leadCaptain === undefined) {
     const errorMessage = `captain session ${teamSnapshot.captainSessionId} could not be attached to resume team "${teamSnapshot.name}"`
     const failed = await withTeamLock(teamLockKey(stateRoot, teamId), async () => {
       const fresh = await readTeam(stateRoot, teamId)
       if (fresh === undefined) return { revision: prepared.revision }
-      const current = effectiveRuntimeControl(fresh)
+      const current = currentResume(fresh)
       const revision = current.revision + 1
       fresh.runtimeControl = {
         status: 'partial',
@@ -741,16 +820,19 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
   }
 
   const workspace = leadCaptain.session.header.cwd ?? process.cwd()
-  const memberErrors: Record<string, string> = {}
+  const memberErrors: Record<string, string> = Object.create(null)
   const resumedMembers = new Set<string>(prepared.carried)
 
   // Step 1: Revive every member that owns an open `claimed`/`in_progress` attempt
-  // on its exact preserved `attemptId` (triggering DSH `coldResume` with full
-  // preserved conversation history + any newly switched model).
+  // on its exact preserved `attemptId` through the appropriate backend.
   for (const { member, task } of prepared.openTasks) {
     if (resumedMembers.has(member.name)) continue
     if (runSignal.aborted) {
       memberErrors[member.name] = 'resume was cancelled'
+      continue
+    }
+    if (member.backend === 'codex' && (!task.attemptId || task.reassigning || member.stopping)) {
+      memberErrors[member.name] = 'Codex CLI requires a current, active task attempt to resume.'
       continue
     }
     if (member.id !== '') scheduler.clearParkedAttempt(member.id)
@@ -772,11 +854,13 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
       await withTeamLock(teamLockKey(stateRoot, teamId), async () => {
         const fresh = await readTeam(stateRoot, teamId)
         if (fresh?.runtimeControl?.resume === undefined) return
+        currentResume(fresh)
         if (!fresh.runtimeControl.resume.startedMemberNames.includes(member.name)) {
           fresh.runtimeControl.resume.startedMemberNames.push(member.name)
         }
         const m = fresh.members.find(candidate => candidate.name === member.name)
-        if (m !== undefined && m.status !== 'removed') {
+        // A fast CLI completion may already have settled and recorded an error.
+        if (m !== undefined && m.status !== 'removed' && (m.backend !== 'codex' || codexRunning(fresh, m))) {
           m.status = 'working'
           delete m.lastError
         }
@@ -784,8 +868,9 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
         await writeTeam(stateRoot, fresh)
       })
     } catch (error: unknown) {
-      memberErrors[member.name] = error instanceof Error ? error.message : String(error)
-      ctx.logger.warn(`agent-teams: failed to resume member "${member.name}": ${String(error)}`)
+      const message = member.backend === 'codex' ? 'Codex CLI resume failed' : error instanceof Error ? error.message : String(error)
+      memberErrors[member.name] = message
+      ctx.logger.warn(`agent-teams: failed to resume member "${member.name}": ${message}`)
     }
   }
 
@@ -793,7 +878,7 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
   const finalized = await withTeamLock(teamLockKey(stateRoot, teamId), async () => {
     const fresh = await readTeam(stateRoot, teamId)
     if (fresh === undefined) throw new RuntimeControlError(404, `team "${teamId}" not found`)
-    const current = effectiveRuntimeControl(fresh)
+    const current = currentResume(fresh)
     const revision = current.revision + 1
     const status: TeamRuntimeControlStatus = hasErrors ? 'partial' : 'running'
     fresh.runtimeControl = {
@@ -833,9 +918,11 @@ async function resumeTeamWorkOnce(input: ResumeTeamInput & { readonly requestId:
   try {
     const captainRoute = currentCaptainModelRoute(leadCaptain)
     const routeText = captainRoute === undefined ? '' : ` (captain model: ${captainRoute.provider}/${captainRoute.model})`
-    const notice = `[AgentTeams resumed] Team "${teamSnapshot.name}" was explicitly resumed by the user${routeText}. `
-      + `${resumedMembers.size} open-attempt member(s) revived and ready pending tasks scheduled. `
-      + 'Wait for member reports and coordinate remaining work.'
+    const notice = hasErrors
+      ? `[AgentTeams partial resume] Resume failed for ${Object.keys(memberErrors).join(', ')} on team "${teamSnapshot.name}". Pending tasks remain suspended until retry.`
+      : `[AgentTeams resumed] Team "${teamSnapshot.name}" was explicitly resumed by the user${routeText}. `
+        + `${resumedMembers.size} open-attempt member(s) revived and ready pending tasks scheduled. `
+        + 'Wait for member reports and coordinate remaining work.'
     leadCaptain.steer(createUserMessage({
       content: [{ type: 'text', text: notice }],
       source: agentTeamsSource({ kind: 'agent-teams' }, observedSessionFormatVersion(leadCaptain)),
@@ -875,7 +962,8 @@ export interface DirectMessageInput {
 
 /**
  * Send direct human guidance from the UI to a specific member or the captain.
- * If sent to a member while paused, transitions runtime control to `partial`
+ * Codex guidance stays unread for the next safe turn of this attempt.
+ * If sent to a DSH member while paused, transitions runtime control to `partial`
  * (selective wake) so that member is admitted without bulk-resuming everyone.
  */
 export async function sendDirectTeamMessage(input: DirectMessageInput): Promise<{
@@ -906,6 +994,20 @@ export async function sendDirectTeamMessage(input: DirectMessageInput): Promise<
       recipientKey = member.name
       openTask = fresh.tasks.find(task => task.assignee === member.name
         && (task.status === 'claimed' || task.status === 'in_progress'))
+      if (member.backend === 'codex') {
+        if (!openTask?.attemptId || member.stopping || openTask.reassigning) {
+          throw new RuntimeControlError(409, `Codex CLI member "${to}" requires an active task attempt for guidance. Idle chat is unsupported.`)
+        }
+        // No live delivery lease or selective wake. The CLI runtime checks
+        // unread guidance under this same lock before committing its result.
+        const message = {
+          ...createMessage('user', recipientKey, content),
+          taskId: openTask.id,
+          attemptId: openTask.attemptId,
+        }
+        await appendMailbox(stateRoot, fresh.id, recipientKey, message)
+        return { queued: true as const, message }
+      }
     }
 
     let selectiveWake = false
@@ -944,6 +1046,7 @@ export async function sendDirectTeamMessage(input: DirectMessageInput): Promise<
     }
     await appendMailbox(stateRoot, fresh.id, recipientKey, message)
     return {
+      queued: false as const,
       team: structuredClone(fresh),
       recipientKey,
       message,
@@ -952,6 +1055,9 @@ export async function sendDirectTeamMessage(input: DirectMessageInput): Promise<
     }
   })
 
+  if (prepared.queued) {
+    return { ok: true, messageId: prepared.message.id, delivered: false, selectiveWake: false }
+  }
   let leadCaptain = input.captain ?? ctx.agents.get(prepared.team.captainSessionId as SessionId)
   if (leadCaptain === undefined && input.attachCaptain !== undefined) {
     leadCaptain = await input.attachCaptain(prepared.team)
@@ -1070,6 +1176,9 @@ export async function compactTeamSession(input: CompactMemberInput): Promise<{
   } else {
     targetMember = team.members.find(candidate => candidate.name === targetName && candidate.status !== 'removed')
     if (targetMember === undefined) throw new RuntimeControlError(404, `member "${targetName}" not found`)
+    if (targetMember.backend === 'codex') {
+      throw new RuntimeControlError(409, `Codex CLI member "${targetName}" does not support DSH session compaction`)
+    }
     if (targetMember.id === '') throw new RuntimeControlError(409, `member "${targetName}" has not spawned yet`)
     sessionId = targetMember.id
   }

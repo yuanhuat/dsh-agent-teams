@@ -76,6 +76,7 @@ export declare const zh: {
     'member.status.idle': string;
     'member.status.unknown': string;
     'member.status.staged': string;
+    'member.status.codexStaged': string;
     'member.status.settled': string;
     'member.status.discarded': string;
     'member.status.stopped': string;
@@ -121,6 +122,13 @@ export declare const zh: {
     'plan.title': string;
     'plan.description': string;
     'plan.member.role': string;
+    'plan.member.backend': string;
+    'plan.member.sandbox': string;
+    'plan.member.allowWrite': string;
+    'plan.member.codexGate': string;
+    'plan.member.codexModel': string;
+    'plan.member.codexWrites': string;
+    'plan.member.defaultEffort': string;
     'plan.member.provider': string;
     'plan.member.model': string;
     'plan.member.reasoning': string;
@@ -293,6 +301,10 @@ export declare const zh: {
     'inspector.openMain': string;
     'inspector.openSide': string;
     'inspector.model': string;
+    'inspector.codexHint': string;
+    'inspector.codexPlaceholder': string;
+    'inspector.codexQueued': string;
+    'runtime.modal.codex': string;
     'inspector.initialModel': string;
     'inspector.routeManual': string;
     'inspector.routeFallback': string;
@@ -436,6 +448,7 @@ export declare const en: {
     'member.status.idle': string;
     'member.status.unknown': string;
     'member.status.staged': string;
+    'member.status.codexStaged': string;
     'member.status.settled': string;
     'member.status.discarded': string;
     'member.status.stopped': string;
@@ -481,6 +494,13 @@ export declare const en: {
     'plan.title': string;
     'plan.description': string;
     'plan.member.role': string;
+    'plan.member.backend': string;
+    'plan.member.sandbox': string;
+    'plan.member.allowWrite': string;
+    'plan.member.codexGate': string;
+    'plan.member.codexModel': string;
+    'plan.member.codexWrites': string;
+    'plan.member.defaultEffort': string;
     'plan.member.provider': string;
     'plan.member.model': string;
     'plan.member.reasoning': string;
@@ -653,6 +673,10 @@ export declare const en: {
     'inspector.openMain': string;
     'inspector.openSide': string;
     'inspector.model': string;
+    'inspector.codexHint': string;
+    'inspector.codexPlaceholder': string;
+    'inspector.codexQueued': string;
+    'runtime.modal.codex': string;
     'inspector.initialModel': string;
     'inspector.routeManual': string;
     'inspector.routeFallback': string;

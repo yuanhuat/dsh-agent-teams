@@ -19,6 +19,7 @@ import {
   subscribeActivitySnapshots,
 } from './activity-monitor.ts'
 import type { AgentTeamsCardData } from './agent-teams-card-definition.ts'
+import { memberBackendLabel, memberRouteLabel } from './activity-model.ts'
 import { LEAD_ART, memberArtUrl } from './artwork.ts'
 import { effectiveControlStatus } from './team-running.ts'
 import theme from './ThemeTokens.module.css'
@@ -84,7 +85,9 @@ export function AgentTeamsSummary({ data, openMember, sessionId, t }: AgentTeams
     ...data,
     captainSessionId: snapshot?.captainSessionId ?? owner,
     teamName: snapshot?.name ?? data.teamName,
-    members: snapshot?.members.map((member) => ({ id: member.id, name: member.name, role: member.role })) ?? data.members,
+    members: snapshot?.members.map(({ id, name, role, backend, sandbox, provider, model, reasoningEffort }) => (
+      { id, name, role, backend, sandbox, provider, model, reasoningEffort }
+    )) ?? data.members,
   }), [data, owner, snapshot])
   const liveTone = snapshot === undefined
     ? undefined
@@ -134,15 +137,20 @@ export function AgentTeamsSummary({ data, openMember, sessionId, t }: AgentTeams
       </header>
       {resolved.members.length > 0 && (
         <div className={css.members}>
-          {resolved.members.map((member) => (
+          {resolved.members.map((member, index) => (
             <button
               type="button"
               key={member.id || member.name}
               className={css.member}
+              data-backend={member.backend ?? 'dsh'}
               onClick={() => {
-                if (member.id !== '') openMember(owner as SessionId, member.id as SessionId)
+                if (member.backend === 'codex') openActivityPanel(resolved)
+                else if (member.id !== '') openMember(owner as SessionId, member.id as SessionId)
               }}
-              title={member.role === '' ? member.name : `${member.name} · ${member.role}`}
+              title={[
+                member.name, member.role, memberBackendLabel(member), memberRouteLabel(member), member.reasoningEffort,
+                snapshot?.members[index]?.activity === 'working' ? t('member.state.working') : '',
+              ].filter(Boolean).join(' · ')}
             >
               {memberArtUrl(member.name, member.role) !== null ? (
                 <img className={css.memberArt} width="24" height="24" src={memberArtUrl(member.name, member.role) ?? ''} alt="" aria-hidden />
@@ -150,6 +158,7 @@ export function AgentTeamsSummary({ data, openMember, sessionId, t }: AgentTeams
                 <span className={css.memberInitial}>{member.name.trim().slice(0, 1).toUpperCase() || '?'}</span>
               )}
               <span className={css.memberName}>{member.name}</span>
+              {member.backend === 'codex' && <small>Codex CLI</small>}
             </button>
           ))}
         </div>

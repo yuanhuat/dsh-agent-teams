@@ -1,5 +1,7 @@
 /** Pure relationship projections used by the AgentTeams activity panel. */
 
+import type { ActivityMember } from './activity-monitor.ts'
+
 /** Minimum task shape needed to derive dependency relationships. */
 export interface RelationshipTask {
   readonly id: string
@@ -40,6 +42,11 @@ export const COMPACT_DAG_NODE_WIDTH = 92
 export const COMPACT_DAG_NODE_HEIGHT = 30
 export const COMPACT_DAG_COLUMN_GAP = 26
 export const COMPACT_DAG_ROW_GAP = 8
+
+/** Provider names alone do not identify how a member runs. */
+export function memberBackendLabel(member: Pick<ActivityMember, 'backend' | 'sandbox'>): string {
+  return member.backend === 'codex' ? `Codex CLI · ${member.sandbox ?? 'read-only'}` : 'DSH'
+}
 
 /** Compact `provider/model` route, or just the model when the provider is absent. */
 export function memberRouteLabel(member: { readonly provider?: string; readonly model?: string } | undefined): string {

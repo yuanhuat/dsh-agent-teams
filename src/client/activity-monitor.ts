@@ -35,6 +35,8 @@ export interface ActivityMember {
   readonly id: string
   readonly name: string
   readonly role: string
+  readonly backend?: 'dsh' | 'codex'
+  readonly sandbox?: 'read-only' | 'workspace-write'
   readonly provider?: string
   readonly model?: string
   readonly reasoningEffort?: string
@@ -74,6 +76,8 @@ export interface ActivityTask {
    * when the recorded pass (or its generated work order) no longer describes
    * the workspace, so the panel cannot render a bare green verdict.
    */
+  readonly writeContract?: string
+  readonly requiresWriteApproval?: boolean
   readonly verdictStale?: string
   /** Durable last-write stamp; drives the finished-member ordering (issue #192). */
   readonly updatedAt?: number
@@ -121,6 +125,7 @@ export interface ActivityTeam {
   readonly captainModel?: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
   readonly captainTelemetry?: ActivitySessionTelemetry
   readonly phase: 'staged' | 'running'
+  readonly planFingerprint?: string
   readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback'
   readonly halted?: boolean
   readonly runtimeControl?: ActivityRuntimeControl

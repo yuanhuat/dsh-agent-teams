@@ -262,6 +262,11 @@ export type MemberStatus = 'idle' | 'working' | 'removed'
 
 /** One team member: a continuable subagent plus its team-side record. */
 export interface TeamMember {
+  /** Omitted for existing Harness members. CLI executions never own a Harness session. */
+  backend?: 'dsh' | 'codex'
+  sandbox?: 'read-only' | 'workspace-write'
+  /** Task fingerprints captured only by explicit Web approval. */
+  codexWriteGrants?: string[]
   /** Durable continuable subagent session id (empty until spawned). */
   id: string
   /** Unique display name inside the team. */

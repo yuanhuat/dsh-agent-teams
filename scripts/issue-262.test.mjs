@@ -18,7 +18,7 @@ const hook = registerHooks({ resolve(specifier, context, next) {
   if (specifier === '@deepseek-ai/dsh-client-ui-primitives') source = 'export const Modal = () => null'
   if (context.parentURL?.endsWith('/client/ActivityPanel.js')) {
     if (specifier === './AgentTeamsCard.js') source = 'export const OPEN_PANEL_EVENT = "test-open"'
-    if (specifier === './StagingPlanEditor.js') source = 'export const StagingPlanEditor = () => null'
+    if (specifier === './StagingPlanEditor.js') source = 'export const PendingWriteApprovals = () => null; export const StagingPlanEditor = () => null'
   }
   return source === undefined ? next(specifier, context) : { url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true }
 }})

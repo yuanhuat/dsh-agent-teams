@@ -14,7 +14,7 @@ const hook = registerHooks({
     if (context.parentURL?.endsWith('/client/ActivityPanel.js')) {
       if (specifier === './AgentTeamsCard.js') source = 'export const OPEN_PANEL_EVENT = "test-open"'
       if (specifier === './StagingPlanEditor.js') {
-        source = `import React from ${JSON.stringify(reactUrl)}; export const StagingPlanEditor = () => React.createElement("div", { "data-staging-editor-stub": "true" }, "staging-stub")`
+        source = `import React from ${JSON.stringify(reactUrl)}; export const PendingWriteApprovals = () => null; export const StagingPlanEditor = () => React.createElement("div", { "data-staging-editor-stub": "true" }, "staging-stub")`
       }
     }
     return source === undefined

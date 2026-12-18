@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { ModelDirectory, ModelDirectoryResolver } from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import type { ModelDirectoryResolver } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ConsoleReturnTarget, ConsoleReturnTargetStore } from './session-navigation.ts'
 import type { ConsolePollingController, TeamConsoleStore } from './team-console-state.ts'
 import type { AgentTeamsTranslate } from './locales.ts'
 import { subscribeActivityRefresh } from './activity-monitor.ts'
-import { TeamSection } from './ActivityPanel.tsx'
+import { TeamSection, stagedModelDirectory } from './ActivityPanel.tsx'
 import { TeamList, WorkspaceFilter, consoleWorkspaceLabel } from './TeamList.tsx'
 import { IconPanelLeftOutline16, IconWarningOutline16 } from './icons.tsx'
 import { LEAD_ART } from './artwork.ts'
@@ -192,14 +192,6 @@ export function TeamConsole({ state, openMember, openMemberInSidebar, modelDirec
           )}
 
           {selected !== undefined && (() => {
-            let stagedDirectory: ModelDirectory | undefined
-            if (!selected.historic && selected.team.phase === 'staged' && modelDirectories !== undefined) {
-              try {
-                stagedDirectory = modelDirectories.directoryFor(selected.team.captainSessionId as SessionId)
-              } catch {
-                stagedDirectory = undefined
-              }
-            }
             const refreshConsole = (): void => { void controllerRef.current?.requestNow() }
             return (
               <section className={css.detailSection} data-console-detail>
@@ -213,7 +205,7 @@ export function TeamConsole({ state, openMember, openMemberInSidebar, modelDirec
                   workspace
                   historic={selected.historic}
                   readOnly={selected.historic}
-                  modelDirectory={stagedDirectory}
+                  modelDirectory={selected.historic ? undefined : stagedModelDirectory(selected.team, modelDirectories)}
                   remote={remote}
                   onRefresh={refreshConsole}
                   onContinuePlanning={refreshConsole}

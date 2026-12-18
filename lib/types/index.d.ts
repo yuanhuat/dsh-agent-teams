@@ -26,6 +26,8 @@ export declare const name = "agent-teams";
 export declare const inject: string[];
 /** Plugin configuration. */
 export interface Config {
+    /** Optional trusted Linux CLI executor. Disabled unless explicitly configured. */
+    codex?: import('./codex-runtime.ts').CodexConfig;
     /**
      * State directory name under the captain's workspace; team state lives at
      * `<workspace>/<stateDir>/<teamId>/` (default `.agent-teams`).

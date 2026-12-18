@@ -22,6 +22,8 @@ export interface TeamModelFallbackConfig {
 export interface TeamProfileMemberConfig {
     name: string;
     role?: string;
+    backend?: string;
+    sandbox?: string;
     provider?: string;
     model?: string;
     reasoning_effort?: string;
@@ -61,6 +63,8 @@ export interface TeamProfileConfig {
 export interface NormalizedProfileMember {
     name: string;
     role?: string;
+    backend?: string;
+    sandbox?: string;
     provider?: string;
     model?: string;
     reasoningEffort?: string;

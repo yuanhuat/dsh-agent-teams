@@ -74,6 +74,8 @@ dsh plugin --profile web add --save-exact @nanmicoder/dsh-agent-teams@0.1.34
 
 ## 常用配置
 
+**原生 Codex CLI 队员（本 GitHub 分支）**：[配置、审批与 Linux 环境要求](./docs/codex-members.md)。默认关闭，原有队员继续使用 DSH。
+
 默认开箱即用，如需覆盖可在 profile 的 `cordis.patch.yml` 中配置 `agent-teams`：
 
 | 字段 | 默认值 | 说明 |

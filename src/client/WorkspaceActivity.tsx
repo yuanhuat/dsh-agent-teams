@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ISidebarRight } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import { ActivityPanel, TeamSection, historicCardTeam, type ActivityPanelProps } from './ActivityPanel.tsx'
+import { ActivityPanel, TeamSection, historicCardTeam, stagedModelDirectory, type ActivityPanelProps } from './ActivityPanel.tsx'
 import { OPEN_PANEL_EVENT } from './AgentTeamsCard.tsx'
 import type { AgentTeamsCardData } from './agent-teams-card-definition.ts'
 import { currentSessionId } from './session-navigation.ts'
@@ -137,7 +137,7 @@ export function WorkspaceActivity({ sessionId, useTabInfo, t, state, modelDirect
           <button onClick={backToChat}>{t('workspace.back')}</button>
         </section> : <>
           <TeamSection key={`${sessionId}:${selected.teamId}`} team={selected} workspace historic={history}
-            modelDirectory={selected.phase === 'staged' ? modelDirectories.directoryFor(sessionId) : undefined}
+            modelDirectory={history ? undefined : stagedModelDirectory(selected, modelDirectories)}
             remote={remote}
             onOpenSidePane={openMemberInSidebar}
             onContinuePlanning={backToChat} onDiscarded={backToChat} onNavigate={openMember} t={t} />

@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { codexActivity, planFingerprint, needsWriteApproval, codexContract } from './codex-runtime.ts'
 import { isOfficialAgentTeamEnabled } from './harness-compat.ts'
 import { currentCaptainModelRoute, effectiveMemberRoute, inspectColdCaptainModelRoute, memberActivity } from './members.ts'
 import { canDeclareDelivery, describeQualityLoop, verdictAuditNotes } from './quality-gates.ts'
@@ -22,7 +23,7 @@ import {
   CAPTAIN_KEY, effectiveRuntimeControl, listArchivedTeamIds, readArchivedTeam,
   readMailbox, readTeamOrQuarantineZeroFilled, taskDepthsById, taskVisualState,
 } from './state.ts'
-import type { MemberStatus, TeamRuntimeControlStatus, TeamState, TeamTask } from './types.ts'
+import type { MemberStatus, TeamMember, TeamRuntimeControlStatus, TeamState, TeamTask } from './types.ts'
 
 /** Visual task state for the activity panel. */
 export type VisualTaskState = 'blocked' | 'open' | 'claimed' | 'running' | 'completed' | 'failed' | 'cancelled'
@@ -32,6 +33,8 @@ export interface TeamActivityMember {
   readonly id: string
   readonly name: string
   readonly role: string
+  readonly backend?: 'dsh' | 'codex'
+  readonly sandbox?: 'read-only' | 'workspace-write'
   readonly provider: string
   readonly model: string
   readonly reasoningEffort: string
@@ -70,6 +73,8 @@ export interface TeamActivityTask {
    * Set when this task's verdict or auto-generated work order no longer
    * describes the current bytes; the panel must not render a bare pass badge.
    */
+  readonly writeContract?: string
+  readonly requiresWriteApproval?: boolean
   readonly verdictStale?: string
   /** Durable last-write stamp; drives the finished-member ordering (issue #192). */
   readonly updatedAt: number
@@ -115,6 +120,7 @@ export interface TeamActivitySnapshot {
   readonly captainModel?: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
   readonly captainTelemetry?: SessionTelemetry
   readonly phase: 'staged' | 'running'
+  readonly planFingerprint?: string
   readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback'
   readonly halted?: boolean
   readonly runtimeControl?: TeamActivityRuntimeControl
@@ -188,7 +194,7 @@ export async function assembleTeamSnapshot(
     : state.members.filter((member) => member.status !== 'removed')
   const activity = options.historic === true
     ? new Map<string, 'running' | 'idle' | 'ready'>()
-    : memberActivity(ctx, roster.map((member) => member.id))
+    : memberActivity(ctx, roster.filter((member) => member.backend !== 'codex').map((member) => member.id))
   const unreadByMember = new Map<string, number>()
   const feedById = new Map<string, TeamActivityFeedMessage>()
   const addFeed = (items: Awaited<ReturnType<typeof readMailbox>>): void => {
@@ -220,7 +226,7 @@ export async function assembleTeamSnapshot(
   const allowColdTelemetry = options.summary !== true || options.historic === true
   const memberTelemetryById = new Map<string, SessionTelemetry>()
   await Promise.all(roster.map(async (member) => {
-    if (member.id === '') return
+    if (member.backend === 'codex' || member.id === '') return
     const telemetry = await readSessionTelemetry(ctx, member.id, { allowCold: allowColdTelemetry })
     if (telemetry !== undefined) memberTelemetryById.set(member.id, telemetry)
   }))
@@ -230,7 +236,19 @@ export async function assembleTeamSnapshot(
   const captainTelemetry = await readSessionTelemetry(ctx, state.captainSessionId, { allowCold: allowColdTelemetry })
   const officialAgentTeamConflict = options.historic === true ? false : isOfficialAgentTeamEnabled(ctx, captainAgent)
 
+  const liveActivity = (member: TeamMember): TeamActivityMember['activity'] => {
+    if (options.historic === true) return 'idle'
+    if (member.backend === 'codex') {
+      if (state.phase === 'staged') return 'idle'
+      return codexActivity(member) === 'working' ? 'working' : 'idle'
+    }
+    if (member.id === '') return 'idle'
+    const status = activity.get(member.id)
+    if (status === 'running') return 'working'
+    return status === 'idle' || status === 'ready' ? 'idle' : 'unknown'
+  }
   const members: TeamActivityMember[] = roster.map((member) => {
+    const backend = member.backend ?? 'dsh'
     const owned = tasks.filter((task) => task.assignee === member.name)
     const done = owned.filter((task) => task.status === 'completed').length
     const route = effectiveMemberRoute(member)
@@ -238,11 +256,13 @@ export async function assembleTeamSnapshot(
     const initialModel = member.model?.trim() ?? ''
     const routeDiffers = (initialProvider !== '' && initialProvider !== route.provider)
       || (initialModel !== '' && initialModel !== route.model)
-    const telemetry = member.id !== '' ? memberTelemetryById.get(member.id) : undefined
+    const telemetry = backend === 'dsh' && member.id !== '' ? memberTelemetryById.get(member.id) : undefined
     return {
       id: member.id,
       name: member.name,
       role: member.role ?? '',
+      backend,
+      ...backend === 'codex' ? { sandbox: member.sandbox ?? 'read-only' } : {},
       provider: route.provider,
       model: route.model,
       reasoningEffort: route.reasoningEffort ?? '',
@@ -252,15 +272,7 @@ export async function assembleTeamSnapshot(
       ...member.fallbackActive === true ? { fallbackActive: true } : {},
       ...includePlanText ? { executionPrompt: member.executionPrompt ?? '' } : {},
       status: member.status,
-      activity: options.historic === true
-        ? 'idle'
-        : member.id !== ''
-          ? (activity.get(member.id) === 'running'
-              ? 'working'
-              : activity.get(member.id) === 'idle' || activity.get(member.id) === 'ready'
-                ? 'idle'
-                : 'unknown')
-          : 'idle',
+      activity: liveActivity(member),
       progress: owned.length === 0 ? 0 : Math.round((done / owned.length) * 100),
       done,
       total: owned.length,
@@ -319,6 +331,8 @@ export async function assembleTeamSnapshot(
     ...captainModel === undefined ? {} : { captainModel },
     ...captainTelemetry === undefined ? {} : { captainTelemetry },
     phase: state.phase ?? 'running',
+    ...roster.some(m => m.backend === 'codex' && m.sandbox === 'workspace-write')
+      ? { planFingerprint: planFingerprint(state) } : {},
     ...state.phase === 'staged'
       ? { planReviewState: state.planReviewState ?? 'awaiting_review' as const }
       : {},
@@ -337,6 +351,9 @@ export async function assembleTeamSnapshot(
       ...includePlanText ? { description: task.description ?? '' } : {},
       status: task.status,
       state: taskVisualState(task.status, task.dependencies, tasks),
+      ...task.status === 'pending' && roster.some(m => m.name === task.assignee && needsWriteApproval(m, task))
+        ? { requiresWriteApproval: state.phase !== 'staged', description: task.description ?? '',
+            writeContract: JSON.stringify(codexContract(task), null, 2) } : {},
       assignee: task.assignee ?? '',
       model: memberModelRoute(roster.find((member) => member.name === task.assignee)),
       dependencies: task.dependencies,

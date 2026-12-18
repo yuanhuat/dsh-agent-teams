@@ -17,6 +17,8 @@ export interface TeamActivityMember {
     readonly id: string;
     readonly name: string;
     readonly role: string;
+    readonly backend?: 'dsh' | 'codex';
+    readonly sandbox?: 'read-only' | 'workspace-write';
     readonly provider: string;
     readonly model: string;
     readonly reasoningEffort: string;
@@ -54,6 +56,8 @@ export interface TeamActivityTask {
      * Set when this task's verdict or auto-generated work order no longer
      * describes the current bytes; the panel must not render a bare pass badge.
      */
+    readonly writeContract?: string;
+    readonly requiresWriteApproval?: boolean;
     readonly verdictStale?: string;
     /** Durable last-write stamp; drives the finished-member ordering (issue #192). */
     readonly updatedAt: number;
@@ -99,6 +103,7 @@ export interface TeamActivitySnapshot {
     };
     readonly captainTelemetry?: SessionTelemetry;
     readonly phase: 'staged' | 'running';
+    readonly planFingerprint?: string;
     readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback';
     readonly halted?: boolean;
     readonly runtimeControl?: TeamActivityRuntimeControl;

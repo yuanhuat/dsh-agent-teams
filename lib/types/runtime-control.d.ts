@@ -131,7 +131,8 @@ export interface DirectMessageInput {
 }
 /**
  * Send direct human guidance from the UI to a specific member or the captain.
- * If sent to a member while paused, transitions runtime control to `partial`
+ * Codex guidance stays unread for the next safe turn of this attempt.
+ * If sent to a DSH member while paused, transitions runtime control to `partial`
  * (selective wake) so that member is admitted without bulk-resuming everyone.
  */
 export declare function sendDirectTeamMessage(input: DirectMessageInput): Promise<{

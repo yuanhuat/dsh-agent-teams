@@ -40,6 +40,7 @@ import {
   COMPACT_DAG_NODE_HEIGHT,
   COMPACT_DAG_NODE_WIDTH,
   dependencyFocusTaskId,
+  memberBackendLabel,
   memberRouteLabel,
   orderDelegationMembers,
   relatedTaskIds,
@@ -64,7 +65,7 @@ import { CommunicationFeed } from './CommunicationFeed.tsx'
 import { contextPressurePercent, formatTokenCount, isTeamPaused, stalledTaskState, totalTokensOf } from './team-running.ts'
 import { ACTION_ART, LEAD_ART, memberArtUrl } from './artwork.ts'
 import { OPEN_PANEL_EVENT } from './AgentTeamsCard.tsx'
-import { StagingPlanEditor } from './StagingPlanEditor.tsx'
+import { PendingWriteApprovals, StagingPlanEditor } from './StagingPlanEditor.tsx'
 import type { AgentTeamsCardData } from './agent-teams-card-definition.ts'
 import type { AgentTeamsLocaleKey, AgentTeamsTranslate } from './locales.ts'
 import {
@@ -650,6 +651,7 @@ function DependencyMap({ tasks, members, team, t, discarded = false, workspace =
               {detailModel !== '' && (
                 <span className={css.taskDetailModel} data-task-model={detailModel}>
                   {t('task.model', { model: detailModel })}
+                  {detailMember && ` · ${detailMember.reasoningEffort || t('plan.member.defaultEffort')} · ${memberBackendLabel(detailMember)}`}
                 </span>
               )}
               <span className={css.taskDetailMeta}>{dependents.length === 0
@@ -661,6 +663,16 @@ function DependencyMap({ tasks, members, team, t, discarded = false, workspace =
       )}
     </section>
   )
+}
+
+/** CLI plans remain editable if the captain's DSH catalog is unavailable. */
+export function stagedModelDirectory(team: ActivityTeam, directories?: ModelDirectoryResolver): ModelDirectory | undefined {
+  if (team.phase !== 'staged') return undefined
+  try {
+    return directories?.directoryFor(team.captainSessionId as SessionId)
+  } catch {
+    return undefined
+  }
 }
 
 export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSidePane, onContinuePlanning, onDiscarded, onNavigate, t, historic = false, workspace = false, readOnly = false }: {
@@ -895,6 +907,7 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
               <div
                 key={member.id || member.name}
                 className={css.memberBlock}
+                data-backend={member.backend ?? 'dsh'}
                 data-activity={member.activity}
                 data-selected-member={workspace && selectedAssignee === member.name || undefined}
                 data-inspected={inspectedMemberName === member.name || undefined}
@@ -905,7 +918,9 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
                   className={css.memberRow}
                   data-activity={member.activity}
                   onClick={() => {
-                    if (member.id !== '') {
+                    if (member.backend === 'codex') {
+                      setInspectedMemberName(member.name)
+                    } else if (member.id !== '') {
                       onNavigate(team.captainSessionId as SessionId, member.id as SessionId)
                     }
                   }}
@@ -922,12 +937,18 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
                     <span className={css.memberLine}>
                       <span className={css.memberName}>{member.name}</span>
                       {member.role !== '' && <span className={css.memberRole}>{member.role}</span>}
+                      <span className={css.memberBackend}>{memberBackendLabel(member)}</span>
                       {/* Inline member model badge: compact visible label, full route in
                           title/aria-label (accessible tooltip) and the data-member-model
                           DOM probe; noninteractive span, no tab stop. */}
                       {memberModel !== '' && (
                         <span className={css.memberModel} role="img" data-member-model={memberModel} title={memberModel} aria-label={memberModel}>
                           {compactModelLabel(memberModel)}
+                        </span>
+                      )}
+                      {memberModel !== '' && (
+                        <span className={css.memberBackend} title={t('plan.member.reasoning')}>
+                          {member.reasoningEffort || t('plan.member.defaultEffort')}
                         </span>
                       )}
                       <span className={css.memberState} data-activity={paused ? 'idle' : member.activity}>
@@ -941,7 +962,7 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
                               : member.telemetry?.retry?.active === true
                                 ? t('stalled.retrying')
                                 : team.phase === 'staged'
-                                  ? t('member.state.staged')
+                                  ? t(member.backend === 'codex' ? 'captain.state.staged' : 'member.state.staged')
                                   : memberStateLabel(member, team.tasks, historic, t)}
                       </span>
                     </span>
@@ -952,7 +973,7 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
                         : paused
                           ? t('runtime.status.paused')
                           : team.phase === 'staged'
-                            ? t('member.status.staged')
+                            ? t(member.backend === 'codex' ? 'member.status.codexStaged' : 'member.status.staged')
                       : historic && owned.length > 0 && owned.every((task) => (
                         task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled'
                       ))
@@ -1152,7 +1173,8 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
           </>
         )}
 
-        {team.phase === 'staged' && !historic && !readOnly && modelDirectory !== undefined && onContinuePlanning !== undefined && onDiscarded !== undefined && (
+        {team.phase === 'running' && !historic && !readOnly && <PendingWriteApprovals team={team} t={t} />}
+        {team.phase === 'staged' && !historic && !readOnly && onContinuePlanning !== undefined && onDiscarded !== undefined && (
           <StagingPlanEditor
             team={team}
             modelDirectory={modelDirectory}
@@ -1194,6 +1216,7 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
 
         {inspectedMember !== undefined && (
           <MemberInspector
+            key={inspectedMember.name}
             team={team}
             member={inspectedMember}
             readOnly={readOnly}
@@ -1745,9 +1768,7 @@ export function ActivityPanel({ sessionsList, modelDirectories, openMember, t, c
                     <TeamSection
                       key={team.teamId}
                       team={team}
-                      modelDirectory={team.phase === 'staged'
-                        ? modelDirectories.directoryFor(team.captainSessionId as SessionId)
-                        : undefined}
+                      modelDirectory={stagedModelDirectory(team, modelDirectories)}
                       onContinuePlanning={returnToComposer}
                       onDiscarded={returnToComposer}
                       onNavigate={navigateToSession}

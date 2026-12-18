@@ -60,6 +60,8 @@ export const inject = ['tools', 'llm', 'subagents', 'systemPrompt', 'agents']
 
 /** Plugin configuration. */
 export interface Config {
+  /** Optional trusted Linux CLI executor. Disabled unless explicitly configured. */
+  codex?: import('./codex-runtime.ts').CodexConfig
   /**
    * State directory name under the captain's workspace; team state lives at
    * `<workspace>/<stateDir>/<teamId>/` (default `.agent-teams`).
@@ -141,6 +143,15 @@ const toolPolicyConfig = z.union([
 export const Config: z<Config> = z.object({
   stateDir: z.string().default('.agent-teams'),
   memberProvider: z.string().default('spawn'),
+  codex: z.union([z.object({
+    enabled: z.boolean().default(false),
+    executable: z.string(),
+    models: z.array(z.string()),
+    efforts: z.array(z.string()),
+    writableWorkspaces: z.array(z.string()),
+    maxConcurrency: z.natural().min(1),
+    timeoutMs: z.natural().min(1),
+  }), z.const(undefined)]),
   memberModel: z.string(),
   memberLlmProvider: z.string(),
   executionPrompt: z.string(),
@@ -152,6 +163,8 @@ export const Config: z<Config> = z.object({
     fallback: fallbackRouteConfig,
     members: z.array(z.object({
       name: z.string().required(),
+      backend: z.string(),
+      sandbox: z.string(),
       role: z.string(),
       provider: z.string(),
       model: z.string(),
@@ -202,6 +215,7 @@ Tools: ${toolNames}${profilesText === '' ? '' : `\n\n${profilesText}`}`
 
 export function apply(ctx: Context, config: Config): void {
   const resolved: ToolsConfig = {
+    codex: config.codex,
     stateDir: config.stateDir ?? '.agent-teams',
     memberProvider: config.memberProvider ?? 'spawn',
     memberModel: config.memberModel,
@@ -229,7 +243,8 @@ export function apply(ctx: Context, config: Config): void {
     order: config.promptSectionOrder,
     // Keep the bounded profile directory available without extra tool calls.
     // installTeamCapabilities snapshots this once; no business state rewrites it.
-    captainPrompt: () => usageSectionText(TEAM_TOOL_NAMES.join(', '), formatProfilesForPrompt(config.profiles)),
+    captainPrompt: () => usageSectionText(TEAM_TOOL_NAMES.join(', '), formatProfilesForPrompt(config.profiles))
+      + (config.codex?.enabled ? '\nCodex CLI members: set backend="codex", model, reasoning_effort and sandbox="read-only" or "workspace-write". Explicit staged Web approval is mandatory for writes. CLI members only accept guidance on an active task. Allowed models: ' + (config.codex.models ?? []).join(', ') : ''),
   })
 
   // Deterministic activation surfaces: the closed-namespace `/agent-teams`
@@ -382,8 +397,16 @@ export function apply(ctx: Context, config: Config): void {
           return
         }
         try {
+          if (action === 'approve_codex_task') {
+            if (typeof payload.taskId !== 'string' || typeof payload.planFingerprint !== 'string') throw new Error('Missing task approval data')
+            await agentTeamsRuntime.approveCodexTask(captain, teamId, payload.taskId, payload.planFingerprint)
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+            res.end(JSON.stringify({ ok: true }))
+            return
+          }
           if (action === 'approve') {
-            const approved = await agentTeamsRuntime.approveStagedTeam(captain, teamId)
+            const approved = await agentTeamsRuntime.approveStagedTeam(captain, teamId, undefined,
+              typeof payload.planFingerprint === 'string' ? payload.planFingerprint : undefined)
             // The browser receives the HTTP result, so the model needs its own
             // control message. steer wakes an idle captain or joins its next
             // step; the tool approve path already returns to the model itself.
@@ -424,6 +447,8 @@ export function apply(ctx: Context, config: Config): void {
             mutation = {
               action,
               memberName: payload['memberName'],
+              ...typeof payload.backend === 'string' ? { backend: payload.backend } : {},
+              ...typeof payload.sandbox === 'string' ? { sandbox: payload.sandbox } : {},
               provider: payload['provider'],
               model: payload['model'],
               ...typeof payload['role'] === 'string' || payload['role'] === null ? { role: payload['role'] as string | null } : {},

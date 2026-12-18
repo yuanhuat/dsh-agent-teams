@@ -91,12 +91,20 @@ export interface CollapsedFeedEntry {
 export declare function collapseFeedMessages(messages: readonly ActivityFeedMessage[], filter?: 'all' | FeedMessageCategory): readonly CollapsedFeedEntry[];
 /** Minimal staged-member fields tracked for 3-way conflict reapplication. */
 export interface StagedMemberDraftFields {
+    readonly backend?: ActivityMember['backend'];
+    readonly sandbox?: ActivityMember['sandbox'];
     readonly role: string;
     readonly provider: string;
     readonly model: string;
     readonly reasoningEffort: string;
     readonly executionPrompt: string;
 }
+/** Only DSH members can receive catalog routes, even when the provider is named codex. */
+export declare function dshModelMembers(members: readonly ActivityMember[]): ActivityMember[];
+/** The editable fields are also the payload of an individual update_member request. */
+export declare function stagedMemberDraft(member: ActivityMember): StagedMemberDraftFields;
+/** A backend change requires an explicit model in the new namespace. */
+export declare function switchStagedBackend(draft: StagedMemberDraftFields, backend: 'dsh' | 'codex', baseline: StagedMemberDraftFields): StagedMemberDraftFields;
 /**
  * 3-way merge of a user's staged member edits onto a newer server snapshot.
  * Only fields the user actually modified relative to `baseline` override `latest`;

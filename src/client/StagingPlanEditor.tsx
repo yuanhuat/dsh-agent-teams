@@ -10,9 +10,14 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, 
 import type { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { requestActivityRefresh, type ActivityMember, type ActivityTask, type ActivityTeam } from './activity-monitor.ts'
+import { memberBackendLabel, memberRouteLabel } from './activity-model.ts'
+import { CodexMemberFields } from './CodexMemberFields.tsx'
 import { memberArtUrl } from './artwork.ts'
 import type { AgentTeamsTranslate } from './locales.ts'
-import { filterReasoningEfforts, reapplyStagedMemberDraft, type StagedMemberDraftFields } from './team-running.ts'
+import {
+  dshModelMembers, filterReasoningEfforts, reapplyStagedMemberDraft,
+  stagedMemberDraft, switchStagedBackend, type StagedMemberDraftFields,
+} from './team-running.ts'
 import css from './ActivityPanel.module.css'
 
 const PLAN_URL = '/plugins/dsh-agent-teams/plan'
@@ -55,6 +60,30 @@ async function mutatePlan(payload: Record<string, unknown>): Promise<void> {
     if (typeof body.error === 'string' && body.error.trim() !== '') message = body.error
   } catch {}
   throw new Error(message)
+}
+
+export function PendingWriteApprovals({ team, t }: { team: ActivityTeam; t: AgentTeamsTranslate }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const pending = team.tasks.filter(task => task.requiresWriteApproval)
+  if (!pending.length) return null
+  async function approve(task: ActivityTask) {
+    setBusy(true)
+    setError('')
+    try {
+      await mutatePlan({ action: 'approve_codex_task', sessionId: team.captainSessionId, teamId: team.teamId,
+        taskId: task.id, planFingerprint: team.planFingerprint })
+      requestActivityRefresh()
+    } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
+  }
+  return <section>
+    {pending.map(task => <div key={task.id}>
+      <strong>{task.assignee} · {task.subject}</strong>
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{task.writeContract}</pre>
+      <button type="button" disabled={busy || !team.planFingerprint} onClick={() => void approve(task)}>{t('plan.member.allowWrite')}</button>
+    </div>)}
+    {error && <span role="alert">{error}</span>}
+  </section>
 }
 
 function errorMessage(error: unknown): string {
@@ -351,14 +380,16 @@ function StagedModelPicker({
   )
 }
 
-function StagedBatchModelBar({ team, modelDirectory, selectedNames, onToggleAll, t }: {
+function StagedBatchModelBar({ team, members, modelDirectory, selectedNames, pendingEditors, onToggleAll, t }: {
   readonly team: ActivityTeam
+  readonly members: readonly ActivityMember[]
   readonly modelDirectory: ModelDirectory
   readonly selectedNames: Readonly<Record<string, boolean>>
+  readonly pendingEditors: ReadonlySet<string>
   readonly onToggleAll: (checked: boolean) => void
   readonly t: AgentTeamsTranslate
 }) {
-  const first = team.members[0]
+  const first = members[0]
   const [selection, setSelection] = useState<PlanModelSelection>({
     provider: first?.provider ?? '',
     model: first?.model ?? '',
@@ -368,11 +399,13 @@ function StagedBatchModelBar({ team, modelDirectory, selectedNames, onToggleAll,
   const [feedback, setFeedback] = useState<PlanFeedback>()
   useDismissSuccess(feedback, setFeedback)
 
-  const checked = team.members.filter((member) => selectedNames[member.name] !== false)
-  const allChecked = team.members.length > 0 && checked.length === team.members.length
+  const checked = members.filter((member) => selectedNames[member.name] !== false)
+  const allChecked = members.length > 0 && checked.length === members.length
+  const canApply = !applying && checked.length > 0 && selection.provider !== '' && selection.model !== ''
+    && !checked.some((member) => pendingEditors.has(`member:${member.name}`))
 
   const applyAll = async (): Promise<void> => {
-    if (applying || checked.length === 0 || selection.provider === '' || selection.model === '') return
+    if (!canApply) return
     setApplying(true)
     setFeedback(undefined)
     try {
@@ -408,14 +441,14 @@ function StagedBatchModelBar({ team, modelDirectory, selectedNames, onToggleAll,
             checked={allChecked}
             onChange={(event) => { onToggleAll(event.target.checked) }}
           />
-          <span>{t('plan.batch.selectAll', { selected: checked.length, total: team.members.length })}</span>
+          <span>{t('plan.batch.selectAll', { selected: checked.length, total: members.length })}</span>
         </label>
         <div className={css.planBatchActions}>
           <Feedback value={feedback} />
           <button
             type="button"
             className={css.planBatchApply}
-            disabled={applying || checked.length === 0 || selection.provider === '' || selection.model === ''}
+            disabled={!canApply}
             onClick={() => { void applyAll() }}
           >
             {applying ? t('plan.saving') : t('plan.batch.apply', { count: checked.length })}
@@ -435,10 +468,15 @@ function StagedBatchModelBar({ team, modelDirectory, selectedNames, onToggleAll,
   )
 }
 
+function memberSignature(fields: StagedMemberDraftFields): string {
+  const { backend, sandbox, role, provider, model, reasoningEffort, executionPrompt } = fields
+  return JSON.stringify([backend, sandbox, role, provider, model, reasoningEffort, executionPrompt])
+}
+
 function StagedMemberEditor({ team, member, modelDirectory, selectable, selected, onToggleSelect, onPendingChange, t }: {
   readonly team: ActivityTeam
   readonly member: ActivityMember
-  readonly modelDirectory: ModelDirectory
+  readonly modelDirectory?: ModelDirectory
   readonly selectable: boolean
   readonly selected: boolean
   readonly onToggleSelect: (checked: boolean) => void
@@ -447,42 +485,38 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
 }) {
   const bodyId = useId()
   const [open, setOpen] = useState(false)
-  const [role, setRole] = useState(member.role)
-  const [provider, setProvider] = useState(member.provider ?? '')
-  const [model, setModel] = useState(member.model ?? '')
-  const [reasoningEffort, setReasoningEffort] = useState(member.reasoningEffort ?? '')
-  const [executionPrompt, setExecutionPrompt] = useState(member.executionPrompt ?? '')
-  const latestFields: StagedMemberDraftFields = {
-    role: member.role,
-    provider: member.provider ?? '',
-    model: member.model ?? '',
-    reasoningEffort: member.reasoningEffort ?? '',
-    executionPrompt: member.executionPrompt ?? '',
-  }
-  const remoteSignature = JSON.stringify([
-    latestFields.role,
-    latestFields.provider,
-    latestFields.model,
-    latestFields.reasoningEffort,
-    latestFields.executionPrompt,
-  ])
-  const baselineRef = useRef<StagedMemberDraftFields>(latestFields)
+  const latestFields = stagedMemberDraft(member)
+  const [draft, setDraft] = useState(latestFields)
+  const { backend, role, provider, model, reasoningEffort, executionPrompt } = draft
+  const remoteSignature = memberSignature(latestFields)
+  const baselineRef = useRef(latestFields)
   const [savedSignature, setSavedSignature] = useState(remoteSignature)
   const [conflict, setConflict] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<PlanFeedback>()
   useDismissSuccess(feedback, setFeedback)
-  const signature = JSON.stringify([role, provider, model, reasoningEffort, executionPrompt])
+  const signature = memberSignature(draft)
   const dirty = signature !== savedSignature
+  // Keep the DSH batch picker off a switched member until the roster refresh arrives.
+  const pending = dirty || busy || backend !== latestFields.backend || draft.sandbox !== latestFields.sandbox
 
   useEffect(() => {
-    onPendingChange(`member:${member.name}`, dirty || busy)
+    onPendingChange(`member:${member.name}`, pending)
     return () => { onPendingChange(`member:${member.name}`, false) }
-  }, [busy, dirty, member.name, onPendingChange])
+  }, [pending, member.name, onPendingChange])
+
+  const acceptLatest = (): void => {
+    setDraft(latestFields)
+    baselineRef.current = latestFields
+    setSavedSignature(remoteSignature)
+    setConflict(false)
+    setFeedback(undefined)
+  }
 
   useEffect(() => {
-    if (remoteSignature === savedSignature) {
+    if (remoteSignature === savedSignature || remoteSignature === signature) {
       baselineRef.current = latestFields
+      setSavedSignature(remoteSignature)
       setConflict(false)
       return
     }
@@ -490,56 +524,24 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
       setConflict(true)
       return
     }
-    setRole(latestFields.role)
-    setProvider(latestFields.provider)
-    setModel(latestFields.model)
-    setReasoningEffort(latestFields.reasoningEffort)
-    setExecutionPrompt(latestFields.executionPrompt)
-    baselineRef.current = latestFields
-    setSavedSignature(remoteSignature)
-    setConflict(false)
+    acceptLatest()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [remoteSignature])
 
-  const acceptLatest = (): void => {
-    setRole(latestFields.role)
-    setProvider(latestFields.provider)
-    setModel(latestFields.model)
-    setReasoningEffort(latestFields.reasoningEffort)
-    setExecutionPrompt(latestFields.executionPrompt)
-    baselineRef.current = latestFields
-    setSavedSignature(remoteSignature)
-    setConflict(false)
-  }
-
   const reapplyLocalEdits = (): void => {
-    const merged = reapplyStagedMemberDraft(
-      baselineRef.current,
-      { role, provider, model, reasoningEffort, executionPrompt },
-      latestFields,
-    )
-    setRole(merged.role)
-    setProvider(merged.provider)
-    setModel(merged.model)
-    setReasoningEffort(merged.reasoningEffort)
-    setExecutionPrompt(merged.executionPrompt)
-    baselineRef.current = latestFields
-    setSavedSignature(remoteSignature)
-    setConflict(false)
+    const merged = reapplyStagedMemberDraft(baselineRef.current, draft, latestFields)
+    acceptLatest()
+    setDraft(merged)
   }
 
-  const markEdited = (): void => { setFeedback(undefined) }
-  const persist = async (selection: PlanModelSelection = { provider, model, reasoningEffort }): Promise<void> => {
-    const nextSignature = JSON.stringify([
-      role,
-      selection.provider,
-      selection.model,
-      selection.reasoningEffort,
-      executionPrompt,
-    ])
-    setProvider(selection.provider)
-    setModel(selection.model)
-    setReasoningEffort(selection.reasoningEffort)
+  const edit = (fields: Partial<StagedMemberDraftFields>): void => {
+    setDraft({ ...draft, ...fields })
+    setFeedback(undefined)
+  }
+  const persist = async (selection?: PlanModelSelection): Promise<void> => {
+    const next = selection === undefined ? draft : { ...draft, ...selection }
+    if (busy || conflict || next.provider.trim() === '' || next.model.trim() === '') return
+    setDraft(next)
     setBusy(true)
     setFeedback(undefined)
     try {
@@ -548,13 +550,11 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
         teamId: team.teamId,
         action: 'update_member',
         memberName: member.name,
-        role,
-        provider: selection.provider,
-        model: selection.model,
-        reasoningEffort: selection.reasoningEffort,
-        executionPrompt,
+        ...next,
       })
-      setSavedSignature(nextSignature)
+      setSavedSignature(memberSignature(next))
+      baselineRef.current = next
+      requestActivityRefresh()
       setFeedback({ tone: 'success', message: t('plan.saved') })
     } catch (error: unknown) {
       setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })
@@ -567,12 +567,16 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
     await persist()
   }
 
-  const route = `${provider}/${model}`.replace(/^\//u, '')
+  const route = [
+    memberBackendLabel(draft),
+    backend === 'codex' ? model : memberRouteLabel(draft),
+    reasoningEffort || t('plan.member.defaultEffort'),
+  ].filter(Boolean).join(' · ')
   const artUrl = memberArtUrl(member.name, role)
   return (
-    <article className={css.planCard} data-plan-member={member.name} data-open={open}>
+    <article className={css.planCard} data-plan-member={member.name} data-backend={backend} data-open={open}>
       <div className={css.planMemberRow}>
-        {selectable && (
+        {selectable && backend !== 'codex' && (
           <input
             type="checkbox"
             className={`${css.planCheckbox} ${css.planMemberCheck}`}
@@ -612,22 +616,43 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
               <button type="button" onClick={acceptLatest}>{t('plan.conflict.discard')}</button>
             </div>
           )}
-          <fieldset disabled={busy}>
-            <label>{t('plan.member.role')}<input name="role" value={role} onChange={(event) => { setRole(event.currentTarget.value); markEdited() }} /></label>
-            <StagedModelPicker
-              directory={modelDirectory}
-              provider={provider}
-              model={model}
-              reasoningEffort={reasoningEffort}
-              busy={busy}
-              onChange={(selection) => { void persist(selection) }}
-              t={t}
-            />
-            <label>{t('plan.member.prompt')}<textarea name="executionPrompt" value={executionPrompt} onChange={(event) => { setExecutionPrompt(event.currentTarget.value); markEdited() }} rows={3} /></label>
+          <fieldset disabled={busy || conflict}>
+            <label>{t('plan.member.role')}<input name="role" value={role} onChange={(event) => edit({ role: event.currentTarget.value })} /></label>
+            <label>
+              {t('plan.member.backend')}
+              <select
+                name="backend"
+                value={backend}
+                onChange={(event) => {
+                  const next = event.currentTarget.value === 'codex' ? 'codex' : 'dsh'
+                  setDraft(switchStagedBackend(draft, next, baselineRef.current))
+                  setFeedback(undefined)
+                }}
+              >
+                <option value="dsh">DSH</option>
+                <option value="codex">Codex CLI</option>
+              </select>
+            </label>
+            {backend === 'codex' ? (
+              <CodexMemberFields draft={draft} onChange={edit} t={t} />
+            ) : modelDirectory === undefined ? (
+              <span className={css.planModelNotice}>{t('plan.model.empty')}</span>
+            ) : (
+              <StagedModelPicker
+                directory={modelDirectory}
+                provider={provider}
+                model={model}
+                reasoningEffort={reasoningEffort}
+                busy={busy || conflict}
+                onChange={(selection) => { void persist(selection) }}
+                t={t}
+              />
+            )}
+            <label>{t('plan.member.prompt')}<textarea name="executionPrompt" value={executionPrompt} onChange={(event) => edit({ executionPrompt: event.currentTarget.value })} rows={3} /></label>
           </fieldset>
           <span className={css.planActions}>
             <Feedback value={feedback} />
-            <button type="submit" disabled={busy || !dirty || provider.trim() === '' || model.trim() === ''}>
+            <button type="submit" disabled={busy || conflict || !dirty || provider.trim() === '' || model.trim() === ''}>
               {busy ? t('plan.saving') : t('plan.save')}
             </button>
           </span>
@@ -773,7 +798,7 @@ function StagedTaskEditor({ team, task, onPendingChange, t }: {
 
 export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, onDiscarded, t }: {
   readonly team: ActivityTeam
-  readonly modelDirectory: ModelDirectory
+  readonly modelDirectory?: ModelDirectory
   readonly onContinuePlanning: () => void
   readonly onDiscarded: () => void
   readonly t: AgentTeamsTranslate
@@ -785,8 +810,10 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
   const [newTask, setNewTask] = useState('')
   const [busy, setBusy] = useState(false)
   const [discardArmed, setDiscardArmed] = useState(false)
+  const dshMembers = dshModelMembers(team.members)
+  const writers = team.members.filter((member) => member.backend === 'codex' && member.sandbox === 'workspace-write')
   const [selectedMemberMap, setSelectedMemberMap] = useState<Record<string, boolean>>(() => (
-    Object.fromEntries(team.members.map((member) => [member.name, true]))
+    Object.fromEntries(dshMembers.map((member) => [member.name, true]))
   ))
   const [pendingEditors, setPendingEditors] = useState<ReadonlySet<string>>(new Set())
   const [feedback, setFeedback] = useState<PlanFeedback>()
@@ -796,9 +823,10 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
   const hasPendingEdits = pendingEditors.size > 0 || newTask.trim() !== ''
   const waitingForFeedback = team.planReviewState === 'awaiting_feedback'
 
+  const hasDshMembers = dshMembers.length > 0
   useEffect(() => {
-    void modelDirectory.load().catch(() => undefined)
-  }, [modelDirectory])
+    if (hasDshMembers) void modelDirectory?.load().catch(() => undefined)
+  }, [hasDshMembers, modelDirectory])
 
   const onPendingChange = useCallback<EditorPendingChange>((key, pending) => {
     setPendingEditors((current) => {
@@ -840,6 +868,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
         sessionId: team.captainSessionId,
         teamId: team.teamId,
         action: 'approve',
+        planFingerprint: team.planFingerprint,
       })
     } catch (error: unknown) {
       setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })
@@ -895,6 +924,17 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
           <em>{t('plan.badge')}</em>
         </span>
         <p>{t('plan.description')}</p>
+        {team.tasks.filter(task => task.writeContract).map(task => (
+          <details key={task.id} open>
+            <summary>{task.assignee} · {task.subject}</summary>
+            <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{task.writeContract}</pre>
+          </details>
+        ))}
+        {writers.length > 0 && (
+          <p className={css.planModelNotice}>
+            {t('plan.member.codexWrites', { names: writers.map((member) => member.name).join(', ') })}
+          </p>
+        )}
       </header>
 
       <ol className={css.planFlow} aria-label={t('plan.flow.aria')}>
@@ -908,15 +948,17 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
           <span><strong>{t('plan.members.title')}</strong><small>{t('plan.members.count', { count: team.members.length })}</small></span>
           <DisclosureChevron open={membersOpen} />
         </button>
-        {membersOpen && (
+        <div hidden={!membersOpen}>
           <div id={membersId} className={css.planList}>
-            {team.members.length > 1 && (
+            {modelDirectory !== undefined && dshMembers.length > 1 && (
               <StagedBatchModelBar
                 team={team}
+                members={dshMembers}
                 modelDirectory={modelDirectory}
                 selectedNames={selectedMemberMap}
+                pendingEditors={pendingEditors}
                 onToggleAll={(checked) => {
-                  setSelectedMemberMap(Object.fromEntries(team.members.map((member) => [member.name, checked])))
+                  setSelectedMemberMap(Object.fromEntries(dshMembers.map((member) => [member.name, checked])))
                 }}
                 t={t}
               />
@@ -929,7 +971,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
                   team={team}
                   member={member}
                   modelDirectory={modelDirectory}
-                  selectable={team.members.length > 1}
+                  selectable={modelDirectory !== undefined && dshMembers.length > 1 && member.backend !== 'codex'}
                   selected={selectedMemberMap[member.name] !== false}
                   onToggleSelect={(checked) => {
                     setSelectedMemberMap((prev) => ({ ...prev, [member.name]: checked }))
@@ -939,7 +981,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
                 />
               ))}
           </div>
-        )}
+        </div>
       </section>
 
       <section className={css.planSection}>

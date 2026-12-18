@@ -16,6 +16,7 @@ import type {
   ConversationNodeDefinition,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ActivityMember } from './activity-monitor.ts'
 // Module-loading imports: the declaration merges below extend modules that
 // must be present in the program — a type-only import both loads them and is
 // erased from the bundle.
@@ -28,11 +29,7 @@ export interface AgentTeamsCardData {
   /** The captain session that owns this team (panel follows it). */
   readonly captainSessionId: string
   readonly teamName: string
-  readonly members: readonly {
-    readonly id: string
-    readonly name: string
-    readonly role: string
-  }[]
+  readonly members: readonly AgentTeamsCardMember[]
 }
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
@@ -43,11 +40,8 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
 }
 
 /** One roster row folded from the create result. */
-export interface AgentTeamsCardMember {
-  readonly id: string
-  readonly name: string
-  readonly role: string
-}
+export type AgentTeamsCardMember = Pick<ActivityMember,
+  'id' | 'name' | 'role' | 'backend' | 'sandbox' | 'provider' | 'model' | 'reasoningEffort'>
 
 /** Folded team record (the node's business state). */
 export interface AgentTeamsNodeState {
@@ -122,10 +116,17 @@ export function parseAgentTeamsCreateResult(meta: unknown): AgentTeamsCreateIden
       const member = entry as Record<string, unknown>
       const name = typeof member.name === 'string' ? member.name : ''
       if (name === '') continue
+      const effort = member.reasoningEffort ?? member.reasoning_effort
       members.push({
         id: typeof member.id === 'string' ? member.id : '',
         name,
         role: typeof member.role === 'string' ? member.role : '',
+        ...member.backend === 'dsh' || member.backend === 'codex' ? { backend: member.backend } : {},
+        ...member.backend === 'codex' && (member.sandbox === 'read-only' || member.sandbox === 'workspace-write')
+          ? { sandbox: member.sandbox } : {},
+        ...typeof member.provider === 'string' ? { provider: member.provider } : {},
+        ...typeof member.model === 'string' ? { model: member.model } : {},
+        ...typeof effort === 'string' ? { reasoningEffort: effort } : {},
       })
     }
   }

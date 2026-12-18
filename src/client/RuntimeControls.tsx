@@ -16,6 +16,7 @@ import {
 } from './activity-monitor.ts'
 import type { AgentTeamsTranslate } from './locales.ts'
 import {
+  dshModelMembers,
   effectiveControlStatus,
   fetchClientModelCatalog,
   filterReasoningEfforts,
@@ -176,11 +177,8 @@ export function RuntimeControls({
   const serverStatus = effectiveControlStatus(team)
   const serverRevision = team.runtimeControl?.revision ?? 0
   const serverEpoch = team.runtimeControl?.epoch ?? 0
-  const activeMembers = useMemo(
-    () => team.members.filter((m) => m.status !== 'removed'),
-    [team.members],
-  )
-  const anyWorking = activeMembers.some((m) => m.activity === 'working')
+  const dshMembers = useMemo(() => dshModelMembers(team.members), [team.members])
+  const anyWorking = team.members.some((m) => m.status !== 'removed' && m.activity === 'working')
   const eligibleCount = resumeEligibleCount(team)
 
   const effectiveStatus = pauseRequestedAt !== null && serverStatus === 'running'
@@ -272,7 +270,7 @@ export function RuntimeControls({
     setCaptainTouched(false)
     const initialMembers: Record<string, RouteDraft> = {}
     const initialSelected: Record<string, boolean> = {}
-    for (const member of activeMembers) {
+    for (const member of dshMembers) {
       initialMembers[member.name] = {
         provider: member.provider ?? '',
         model: member.model ?? '',
@@ -309,8 +307,8 @@ export function RuntimeControls({
     }
   }
 
-  const selectedNames = activeMembers.filter((m) => selectedMembers[m.name]).map((m) => m.name)
-  const allSelected = activeMembers.length > 0 && selectedNames.length === activeMembers.length
+  const selectedNames = dshMembers.filter((m) => selectedMembers[m.name]).map((m) => m.name)
+  const allSelected = dshMembers.length > 0 && selectedNames.length === dshMembers.length
 
   const applyBatch = (): void => {
     if (batchDraft.provider === '' || batchDraft.model === '' || selectedNames.length === 0) return
@@ -336,7 +334,7 @@ export function RuntimeControls({
           )
           : captainTouched
       )
-      const changedMembers = activeMembers
+      const changedMembers = dshMembers
         .filter((member) => {
           const draft = memberDrafts[member.name]
           if (draft === undefined || draft.provider === '' || draft.model === '') return false
@@ -523,6 +521,9 @@ export function RuntimeControls({
         )}
       >
         <div className={`${css.modalBody} ${theme.porcelainScope}`}>
+          {team.members.some((member) => member.backend === 'codex' && member.status !== 'removed') && (
+            <p className={css.notice}>{t('runtime.modal.codex')}</p>
+          )}
           {catalogLoading && <p className={css.loadingHint}>{t('runtime.modal.loadingCatalog')}</p>}
           {catalogError !== '' && <div className={css.alert} role="alert">{catalogError}</div>}
           {modalFeedback !== '' && <div className={css.alert} role="alert">{modalFeedback}</div>}
@@ -556,10 +557,10 @@ export function RuntimeControls({
             </section>
           )}
 
-          {activeMembers.length > 0 && (
+          {dshMembers.length > 0 && (
             <section className={css.modalSection}>
               <h4 className={css.sectionTitle}>{t('runtime.modal.membersSection')}</h4>
-              {activeMembers.length > 1 && (
+              {dshMembers.length > 1 && (
                 <div className={css.batchBar}>
                   <label>
                     <input
@@ -568,12 +569,12 @@ export function RuntimeControls({
                       onChange={(event) => {
                         const checked = event.target.checked
                         const next: Record<string, boolean> = {}
-                        for (const member of activeMembers) next[member.name] = checked
+                        for (const member of dshMembers) next[member.name] = checked
                         setSelectedMembers(next)
                       }}
                     />
                     {' '}
-                    {t('runtime.modal.selectAll', { selected: selectedNames.length, total: activeMembers.length })}
+                    {t('runtime.modal.selectAll', { selected: selectedNames.length, total: dshMembers.length })}
                   </label>
                   <RouteSelectors
                     catalog={catalog}
@@ -594,7 +595,7 @@ export function RuntimeControls({
               )}
 
               <div className={css.memberList}>
-                {activeMembers.map((member) => {
+                {dshMembers.map((member) => {
                   const draft = memberDrafts[member.name] ?? {
                     provider: member.provider ?? '',
                     model: member.model ?? '',
@@ -609,7 +610,7 @@ export function RuntimeControls({
                     <div key={member.name} className={css.memberCard} data-model-row={member.name} data-modified={modified || undefined}>
                       <div className={css.memberCardHead}>
                         <label>
-                          {activeMembers.length > 1 && (
+                          {dshMembers.length > 1 && (
                             <input
                               type="checkbox"
                               checked={Boolean(selectedMembers[member.name])}

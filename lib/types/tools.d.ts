@@ -1,3 +1,4 @@
+import { type CodexConfig } from './codex-runtime.ts';
 /**
  * The `agent_teams_*` model-facing tools.
  *
@@ -18,6 +19,7 @@ import { type TeamState, type TeamTask } from './types.ts';
 export { steerCaptainReport } from './members.ts';
 /** Resolved plugin config consumed by the tools. */
 export interface ToolsConfig {
+    codex?: CodexConfig;
     /** State directory name under the captain's workspace. */
     stateDir: string;
     /** Member subagent provider name. */
@@ -43,6 +45,8 @@ export interface ToolsConfig {
 export type StagedPlanMutation = {
     action: 'update_member';
     memberName: string;
+    backend?: string;
+    sandbox?: string;
     role?: string | null;
     provider: string;
     model: string;
@@ -72,10 +76,11 @@ export type StagedPlanMutation = {
 };
 /** Runtime bridge shared by model-facing tools and the Web staging/control surfaces. */
 export interface AgentTeamsRuntime {
+    approveCodexTask(captain: Agent, teamId: string, taskId: string, fingerprint: string): Promise<void>;
     isPendingMember(agent: Agent): boolean;
     updateStagedPlan(captain: Agent, teamId: string, mutation: StagedPlanMutation, signal?: AbortSignal): Promise<TeamState>;
     updateStagedPlanBatch(captain: Agent, teamId: string, mutations: readonly StagedPlanMutation[], signal?: AbortSignal): Promise<TeamState>;
-    approveStagedTeam(captain: Agent, teamId: string, signal?: AbortSignal): Promise<{
+    approveStagedTeam(captain: Agent, teamId: string, signal?: AbortSignal, webApproval?: string): Promise<{
         teamId: string;
         members: number;
         tasks: number;

@@ -74,6 +74,8 @@ Start a team with `/agent-teams` (or plain natural language like *"Use AgentTeam
 
 ## Configuration
 
+**Native Codex CLI members (this GitHub fork)** — [setup, approval and Linux requirements](./docs/codex-members.md). Opt-in; the default backend remains DSH.
+
 Works out of the box. Override defaults under `agent-teams` in your profile's `cordis.patch.yml`:
 
 | Field | Default | Notes |

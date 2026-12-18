@@ -16,6 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { join } from 'node:path'
+import { codexRunning, needsWriteApproval } from './codex-runtime.ts'
 import { deliverToMember, steerCaptainReport } from './members.ts'
 import { nearestLiveLead } from './lineage.ts'
 import { appendTeamEvent, captainSessionOf } from './events.ts'
@@ -211,8 +212,10 @@ function ownedOpenTask(tasks: readonly TeamTask[], memberName: string): TeamTask
     && (task.status === 'claimed' || task.status === 'in_progress'))
 }
 
-function nextReadyTask(tasks: readonly TeamTask[], memberName: string): TeamTask | undefined {
+function nextReadyTask(tasks: readonly TeamTask[], member: TeamMember): TeamTask | undefined {
+  const memberName = member.name
   const ready = tasks.filter(task => task.status === 'pending'
+    && !needsWriteApproval(member, task)
     && task.reassigning !== true
     && unsatisfiedDependencies([...tasks], task.dependencies).length === 0
     && (task.kind !== 'review' || reviewAssigneeError(tasks, task.reviewedTaskId, memberName) === undefined))
@@ -345,7 +348,10 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
 
         // A mailbox-only fallback is real pending work. Deliver it before a
         // fresh task and acknowledge only after Harness accepts the follow-up.
-        const unread = await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
+        // CLI jobs consume guidance under the settlement lock; never send it
+        // through the continuable Harness inbox or rotate an active attempt.
+        if (member.backend === 'codex' && codexRunning(team, member)) return
+        const unread = member.backend === 'codex' ? [] : await withTeamLock(teamLockKey(stateRoot, team.id), async () => {
           const fresh = await readTeam(stateRoot, team!.id)
           if (fresh === undefined) return []
           const pending = await readPendingMailbox(stateRoot, fresh.id, member!.name)
@@ -378,6 +384,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           const currentMember = fresh.members.find(candidate => candidate.name === memberName && candidate.status !== 'removed')
           if (currentMember === undefined || !isMemberAvailable(ctx, currentMember)) return undefined
           const owned = ownedOpenTask(fresh.tasks, currentMember.name)
+          if (currentMember.backend === 'codex' && (owned || codexRunning(fresh, currentMember))) return undefined
           // An idle edge observed by this scheduler parks the exact open
           // capability. Harness may dispose its AgentHandle after settlement,
           // so registry absence is not evidence that the owner was lost. Keep
@@ -387,7 +394,7 @@ export function installTeamScheduler(ctx: Context, config: SchedulerConfig): Tea
           const recoverOwned = owned !== undefined
             && (owned.attemptId === undefined || owned.attemptId !== parkedAttemptId)
           const task = recoverOwned ? owned : owned === undefined
-            ? nextReadyTask(fresh.tasks, currentMember.name)
+            ? nextReadyTask(fresh.tasks, currentMember)
             : undefined
           if (task === undefined) {
             if (currentMember.status !== 'idle') {

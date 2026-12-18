@@ -24,6 +24,8 @@ import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/c
 import { type ActivityTeam } from './activity-monitor.ts';
 import type { AgentTeamsCardData } from './agent-teams-card-definition.ts';
 import type { AgentTeamsTranslate } from './locales.ts';
+/** CLI plans remain editable if the captain's DSH catalog is unavailable. */
+export declare function stagedModelDirectory(team: ActivityTeam, directories?: ModelDirectoryResolver): ModelDirectory | undefined;
 export declare function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSidePane, onContinuePlanning, onDiscarded, onNavigate, t, historic, workspace, readOnly }: {
     readonly team: ActivityTeam;
     readonly modelDirectory?: ModelDirectory;

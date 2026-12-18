@@ -1646,6 +1646,13 @@
   white-space: normal;
 }
 
+.memberBackend {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
 /* Inline member model badge (strict verify.mjs contract preserved) */
 .memberModel {
   display: inline-flex;
@@ -2368,6 +2375,12 @@
 
 .planCardHeader .planCardMeta {
   text-align: right;
+}
+
+.planMemberHeader .planCardMeta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .planCardHeader .planChevron {
@@ -3441,6 +3454,13 @@
 
   .planCardHeader .planCardMeta {
     display: none;
+  }
+
+  .planMemberHeader .planCardMeta {
+    display: block;
+    grid-column: 2 / -1;
+    grid-row: 2;
+    text-align: left;
   }
 
   .planGrid {

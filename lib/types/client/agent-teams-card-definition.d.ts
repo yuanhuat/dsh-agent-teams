@@ -12,17 +12,14 @@
  */
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/client';
+import type { ActivityMember } from './activity-monitor.ts';
 /** Final keyed Chat payload for the team summary card. */
 export interface AgentTeamsCardData {
     readonly teamId: string;
     /** The captain session that owns this team (panel follows it). */
     readonly captainSessionId: string;
     readonly teamName: string;
-    readonly members: readonly {
-        readonly id: string;
-        readonly name: string;
-        readonly role: string;
-    }[];
+    readonly members: readonly AgentTeamsCardMember[];
 }
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
     interface ChatNodeDataMap {
@@ -31,11 +28,7 @@ declare module '@deepseek-ai/dsh-client-ui-chat/client' {
     }
 }
 /** One roster row folded from the create result. */
-export interface AgentTeamsCardMember {
-    readonly id: string;
-    readonly name: string;
-    readonly role: string;
-}
+export type AgentTeamsCardMember = Pick<ActivityMember, 'id' | 'name' | 'role' | 'backend' | 'sandbox' | 'provider' | 'model' | 'reasoningEffort'>;
 /** Folded team record (the node's business state). */
 export interface AgentTeamsNodeState {
     readonly teamId: string;

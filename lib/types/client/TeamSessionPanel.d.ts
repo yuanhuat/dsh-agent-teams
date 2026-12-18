@@ -12,7 +12,7 @@ export declare function SessionPanelTeamSection({ sessionId, dismissOverlay, ope
 export declare function SessionPanelTeamActions({ sessionId }: {
     readonly sessionId: string;
 }): import("react").JSX.Element | null;
-/** Report teams once. The host already tracks each member as a subagent. */
+/** Report teams once. Only DSH members have host subagent sessions. */
 export declare function createTeamSessionActivitySource(title: () => string): {
     id: string;
     title: () => string;
