@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { inspectLimits, type ExecutionConfig, type ExecutionLimits, type LimitOverrides } from './execution-limits.ts'
 import { codexActivity, planFingerprint, needsWriteApproval, codexContract } from './codex-runtime.ts'
 import { isOfficialAgentTeamEnabled } from './harness-compat.ts'
 import { currentCaptainModelRoute, effectiveMemberRoute, inspectColdCaptainModelRoute, memberActivity } from './members.ts'
@@ -35,6 +36,8 @@ export interface TeamActivityMember {
   readonly role: string
   readonly backend?: 'dsh' | 'codex'
   readonly sandbox?: 'read-only' | 'workspace-write'
+  readonly timeoutMs?: number
+  readonly effectiveTimeoutMs?: number
   readonly provider: string
   readonly model: string
   readonly reasoningEffort: string
@@ -112,6 +115,11 @@ export interface TeamActivityRuntimeControl {
 
 /** The full panel payload for one team. */
 export interface TeamActivitySnapshot {
+  readonly limits?: LimitOverrides
+  readonly effectiveLimits?: ExecutionLimits
+  readonly limitCeilings?: ExecutionLimits
+  readonly inheritedLimits?: ExecutionLimits
+  readonly limitsExceeded?: string[]
   readonly workspace: string
   readonly teamId: string
   readonly name: string
@@ -138,6 +146,7 @@ export interface TeamActivitySnapshot {
 
 /** Snapshot projection switches for live and archived teams. */
 export interface TeamSnapshotOptions {
+  readonly executionConfig?: ExecutionConfig
   /** Running panels omit the long text used only by the staging editor. */
   readonly summary?: boolean
   /** Historic review must retain members that were marked removed at shutdown. */
@@ -186,6 +195,8 @@ export async function assembleTeamSnapshot(
   state: TeamState,
   options: TeamSnapshotOptions = {},
 ): Promise<TeamActivitySnapshot> {
+  const limits = options.executionConfig && !options.historic
+    ? inspectLimits(options.executionConfig, options.workspacePath ?? workspace, state.limits) : undefined
   const tasks = state.tasks
   const includePlanText = options.summary !== true || state.phase === 'staged' || options.historic === true
   const depths = taskDepthsById(tasks)
@@ -262,7 +273,11 @@ export async function assembleTeamSnapshot(
       name: member.name,
       role: member.role ?? '',
       backend,
-      ...backend === 'codex' ? { sandbox: member.sandbox ?? 'read-only' } : {},
+      ...backend === 'codex' ? {
+        sandbox: member.sandbox ?? 'read-only',
+        ...member.timeoutMs === undefined ? {} : { timeoutMs: member.timeoutMs },
+        ...limits ? { effectiveTimeoutMs: Math.min(member.timeoutMs ?? limits.effective.timeoutMs, limits.ceilings.timeoutMs) } : {},
+      } : {},
       provider: route.provider,
       model: route.model,
       reasoningEffort: route.reasoningEffort ?? '',
@@ -326,12 +341,15 @@ export async function assembleTeamSnapshot(
     workspace,
     teamId: state.id,
     name: state.name,
+    ...state.limits ? { limits: state.limits } : {},
+    ...limits ? { effectiveLimits: limits.effective, limitCeilings: limits.ceilings, inheritedLimits: limits.inherited,
+      ...limits.over.length ? { limitsExceeded: limits.over } : {} } : {},
     ...state.description !== undefined ? { description: state.description } : {},
     captainSessionId: state.captainSessionId,
     ...captainModel === undefined ? {} : { captainModel },
     ...captainTelemetry === undefined ? {} : { captainTelemetry },
     phase: state.phase ?? 'running',
-    ...roster.some(m => m.backend === 'codex' && m.sandbox === 'workspace-write')
+    ...state.phase === 'staged' || roster.some(m => m.backend === 'codex' && m.sandbox === 'workspace-write')
       ? { planFingerprint: planFingerprint(state) } : {},
     ...state.phase === 'staged'
       ? { planReviewState: state.planReviewState ?? 'awaiting_review' as const }
@@ -387,6 +405,7 @@ export async function collectTeamsActivity(
   roots: readonly { workspace: string; stateRoot: string; workspacePath?: string }[],
   captainSessionId?: string,
   summary = false,
+  executionConfig?: ExecutionConfig,
 ): Promise<TeamActivitySnapshot[]> {
   const snapshots: TeamActivitySnapshot[] = []
   for (const root of roots) {
@@ -407,7 +426,7 @@ export async function collectTeamsActivity(
         })
         if (state === undefined || (captainSessionId !== undefined && state.captainSessionId !== captainSessionId)) continue
         snapshots.push(await assembleTeamSnapshot(ctx, root.stateRoot, root.workspace, state, {
-          summary,
+          summary, executionConfig,
           ...root.workspacePath === undefined ? {} : { workspacePath: root.workspacePath },
         }))
       } catch {

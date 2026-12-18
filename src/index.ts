@@ -37,6 +37,7 @@ import { installAgentTeamsGestureBoundary, registerAgentTeamsCommand } from './c
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseLimits, type ExecutionConfig } from './execution-limits.ts'
 import { collectArchivedTeamsActivity, collectTeamsActivity } from './snapshot.ts'
 import { findTeamByCaptain, readTeam } from './state.ts'
 import { listHostModelCatalog, type ModelSwitchRequest } from './members.ts'
@@ -60,6 +61,8 @@ export const inject = ['tools', 'llm', 'subagents', 'systemPrompt', 'agents']
 
 /** Plugin configuration. */
 export interface Config {
+  /** Owner-level defaults and ceilings; workspace rules match exact canonical paths. */
+  execution?: ExecutionConfig['execution']
   /** Optional trusted Linux CLI executor. Disabled unless explicitly configured. */
   codex?: import('./codex-runtime.ts').CodexConfig
   /**
@@ -140,7 +143,27 @@ const toolPolicyConfig = z.union([
   z.object({ allow: z.array(z.string()).min(1).required(), deny: z.array(z.string()).min(1).required() }),
 ])
 
+const limitsSchema = z.object({
+  maxMembers: z.natural().min(1),
+  maxConcurrency: z.natural().min(1),
+  timeoutMs: z.natural().min(1).max(2_147_483_647),
+  maxTurns: z.natural().min(1),
+})
+const modelSubset = z.union([z.const(undefined), z.array(z.string()).min(1)])
+
 export const Config: z<Config> = z.object({
+  execution: z.union([z.const(undefined), z.object({
+    defaults: limitsSchema,
+    ceilings: limitsSchema,
+    workspaces: z.array(z.object({
+      path: z.string().required(),
+      defaults: limitsSchema,
+      ceilings: limitsSchema,
+      models: modelSubset,
+      efforts: modelSubset,
+      writable: z.boolean(),
+    })),
+  })]),
   stateDir: z.string().default('.agent-teams'),
   memberProvider: z.string().default('spawn'),
   codex: z.union([z.object({
@@ -157,6 +180,7 @@ export const Config: z<Config> = z.object({
   executionPrompt: z.string(),
   fallback: fallbackRouteConfig,
   profiles: z.dict(z.object({
+    limits: z.union([z.const(undefined), limitsSchema]),
     description: z.string(),
     protocol: z.string(),
     executionPrompt: z.string(),
@@ -165,6 +189,7 @@ export const Config: z<Config> = z.object({
       name: z.string().required(),
       backend: z.string(),
       sandbox: z.string(),
+      timeoutMs: z.natural().min(1).max(2_147_483_647),
       role: z.string(),
       provider: z.string(),
       model: z.string(),
@@ -216,6 +241,7 @@ Tools: ${toolNames}${profilesText === '' ? '' : `\n\n${profilesText}`}`
 export function apply(ctx: Context, config: Config): void {
   const resolved: ToolsConfig = {
     codex: config.codex,
+    execution: config.execution,
     stateDir: config.stateDir ?? '.agent-teams',
     memberProvider: config.memberProvider ?? 'spawn',
     memberModel: config.memberModel,
@@ -244,6 +270,7 @@ export function apply(ctx: Context, config: Config): void {
     // Keep the bounded profile directory available without extra tool calls.
     // installTeamCapabilities snapshots this once; no business state rewrites it.
     captainPrompt: () => usageSectionText(TEAM_TOOL_NAMES.join(', '), formatProfilesForPrompt(config.profiles))
+      + '\nOptional team limits: {maxMembers, maxConcurrency, timeoutMs, maxTurns}. The latter three control Codex only. Staged update_limits replaces team overrides. Codex members may set timeoutMs. Owner ceilings and Web write approval always apply.'
       + (config.codex?.enabled ? '\nCodex CLI members: set backend="codex", model, reasoning_effort and sandbox="read-only" or "workspace-write". Explicit staged Web approval is mandatory for writes. CLI members only accept guidance on an active task. Allowed models: ' + (config.codex.models ?? []).join(', ') : ''),
   })
 
@@ -297,7 +324,7 @@ export function apply(ctx: Context, config: Config): void {
       // ?archived=1 serves teams moved to archive/ (post-delete review).
       const snapshots = url.searchParams.get('archived') === '1'
         ? await collectArchivedTeamsActivity(ctx, roots, captainSessionId)
-        : await collectTeamsActivity(ctx, roots, captainSessionId, url.searchParams.get('summary') === '1')
+        : await collectTeamsActivity(ctx, roots, captainSessionId, url.searchParams.get('summary') === '1', resolved)
       writeJsonWithEtag(req, res, JSON.stringify({ teams: snapshots }))
     },
   }), 'agent-teams: activity route')
@@ -440,13 +467,19 @@ export function apply(ctx: Context, config: Config): void {
             ? payload['dependencies'].filter((item): item is string => typeof item === 'string')
             : []
           let mutation: StagedPlanMutation
-          if (action === 'update_member') {
+          if (action === 'update_limits') {
+            if (payload.limits === undefined) throw new Error('limits is required; use {} to inherit')
+            if (typeof payload.planFingerprint !== 'string') throw new Error('Refresh the plan before changing limits')
+            mutation = { action, limits: parseLimits(payload.limits), expectedPlan: payload.planFingerprint }
+          } else if (action === 'update_member') {
             if (typeof payload['memberName'] !== 'string'
               || typeof payload['provider'] !== 'string'
               || typeof payload['model'] !== 'string') throw new Error('memberName, provider, and model are required')
             mutation = {
               action,
               memberName: payload['memberName'],
+              ...typeof payload.planFingerprint === 'string' ? { expectedPlan: payload.planFingerprint } : {},
+              ...payload.timeoutMs === undefined ? {} : { timeoutMs: payload.timeoutMs === null ? null : parseLimits({ timeoutMs: payload.timeoutMs }).timeoutMs },
               ...typeof payload.backend === 'string' ? { backend: payload.backend } : {},
               ...typeof payload.sandbox === 'string' ? { sandbox: payload.sandbox } : {},
               provider: payload['provider'],

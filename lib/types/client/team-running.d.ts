@@ -93,6 +93,7 @@ export declare function collapseFeedMessages(messages: readonly ActivityFeedMess
 export interface StagedMemberDraftFields {
     readonly backend?: ActivityMember['backend'];
     readonly sandbox?: ActivityMember['sandbox'];
+    readonly timeoutMs?: number;
     readonly role: string;
     readonly provider: string;
     readonly model: string;
@@ -101,8 +102,27 @@ export interface StagedMemberDraftFields {
 }
 /** Only DSH members can receive catalog routes, even when the provider is named codex. */
 export declare function dshModelMembers(members: readonly ActivityMember[]): ActivityMember[];
-/** The editable fields are also the payload of an individual update_member request. */
+/** Keep inherited values out of the editable overrides. */
 export declare function stagedMemberDraft(member: ActivityMember): StagedMemberDraftFields;
+/** Only an explicit reset on a Codex member needs a null in update_member. */
+export declare function stagedMemberUpdate(draft: StagedMemberDraftFields, baseline: StagedMemberDraftFields): {
+    backend?: ActivityMember["backend"];
+    sandbox?: ActivityMember["sandbox"];
+    role: string;
+    provider: string;
+    model: string;
+    reasoningEffort: string;
+    executionPrompt: string;
+} | {
+    timeoutMs: number | null;
+    backend?: ActivityMember["backend"];
+    sandbox?: ActivityMember["sandbox"];
+    role: string;
+    provider: string;
+    model: string;
+    reasoningEffort: string;
+    executionPrompt: string;
+};
 /** A backend change requires an explicit model in the new namespace. */
 export declare function switchStagedBackend(draft: StagedMemberDraftFields, backend: 'dsh' | 'codex', baseline: StagedMemberDraftFields): StagedMemberDraftFields;
 /**

@@ -460,3 +460,21 @@ await test('a captain cannot read a member attempt through a blank assignee (iss
     await fixture.dispose()
   }
 })
+
+test('real Harness tool schema passes layered create and staged replacement through to storage', async () => {
+  const fixture = await mount()
+  try {
+    const captain = fixture.createCaptain('captain-scoped-limits')
+    const result = await fixture.execute(captain, {
+      name: 'limits', approval: 'required', plan: REAL_PLAN,
+      limits: { maxMembers: 3, maxConcurrency: 1, timeoutMs: 60000, maxTurns: 3 },
+    })
+    assert.equal(result.isError, false, JSON.stringify(result))
+    assert.equal((await fixture.loadTeam('limits')).limits.timeoutMs, 60000)
+    const edit = await fixture.executeTool(captain, 'agent_teams_edit_plan', {
+      operations: [{ action: 'update_limits', limits: { maxMembers: 4 } }],
+    })
+    assert.equal(edit.isError, false, JSON.stringify(edit))
+    assert.deepEqual((await fixture.loadTeam('limits')).limits, { maxMembers: 4 })
+  } finally { await fixture.dispose() }
+})

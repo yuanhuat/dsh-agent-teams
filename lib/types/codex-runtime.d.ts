@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TeamMember, TeamState, TeamTask } from './types.ts';
 import { runCodex } from './codex-runner.ts';
+import { type ExecutionConfig } from './execution-limits.ts';
 export interface CodexConfig {
     enabled?: boolean;
     executable?: string;
@@ -66,6 +67,6 @@ type Dispatch = {
     suspended: (team: TeamState, member: TeamMember, task: TeamTask) => Promise<void>;
     settled: () => Promise<void>;
 };
-/** One bounded queue per plugin instance, not per team. Never wait for a CLI under the team lock. */
-export declare function installCodex(ctx: Context, config?: CodexConfig, execute?: typeof runCodex): (d: Dispatch) => boolean;
+/** One queue per plugin. Never wait for a slot or a CLI under the team lock. */
+export declare function installCodex(ctx: Context, config?: CodexConfig, execute?: typeof runCodex, policy?: ExecutionConfig): (d: Dispatch) => boolean;
 export {};

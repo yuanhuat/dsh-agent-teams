@@ -611,6 +611,23 @@
   font-size: 14px;
 }
 
+.teamLimits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 10px 14px;
+  border-radius: var(--at-radius-card);
+  background: var(--at-surface-soft);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.teamLimits strong,
+.teamLimits b {
+  color: var(--dsw-alias-label-primary);
+}
+
 .teamStats {
   display: inline-flex;
   flex: none;

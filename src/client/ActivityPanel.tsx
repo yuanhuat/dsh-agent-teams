@@ -61,6 +61,7 @@ import {
 } from './activity-monitor.ts'
 import { RuntimeControls } from './RuntimeControls.tsx'
 import { MemberInspector } from './MemberInspector.tsx'
+import { limitFields } from './execution-limits.ts'
 import { CommunicationFeed } from './CommunicationFeed.tsx'
 import { contextPressurePercent, formatTokenCount, isTeamPaused, stalledTaskState, totalTokensOf } from './team-running.ts'
 import { ACTION_ART, LEAD_ART, memberArtUrl } from './artwork.ts'
@@ -951,6 +952,9 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
                           {member.reasoningEffort || t('plan.member.defaultEffort')}
                         </span>
                       )}
+                      {member.backend === 'codex' && member.effectiveTimeoutMs !== undefined && (
+                        <span className={css.memberBackend}>{t('limits.memberTimeout', { value: member.effectiveTimeoutMs })}</span>
+                      )}
                       <span className={css.memberState} data-activity={paused ? 'idle' : member.activity}>
                         <WorkGlyph active={!paused && !stopped && member.activity === 'working'} />
                         {discarded
@@ -1173,6 +1177,15 @@ export function TeamSection({ team, modelDirectory, remote, onRefresh, onOpenSid
           </>
         )}
 
+        {team.limitsExceeded?.length ? <p role="alert">{t('limits.reduced', { fields: team.limitsExceeded.join(', ') })}</p> : null}
+        {team.phase === 'running' && team.effectiveLimits !== undefined && (
+          <section className={css.teamLimits} data-effective-limits>
+            <strong>{t('limits.running')}</strong>
+            {limitFields.map((key) => (
+              <span key={key}>{t(`limits.${key}`)} <b>{team.effectiveLimits?.[key]}</b></span>
+            ))}
+          </section>
+        )}
         {team.phase === 'running' && !historic && !readOnly && <PendingWriteApprovals team={team} t={t} />}
         {team.phase === 'staged' && !historic && !readOnly && onContinuePlanning !== undefined && onDiscarded !== undefined && (
           <StagingPlanEditor

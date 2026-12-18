@@ -9,6 +9,7 @@
  * @module dsh-agent-teams/profiles
  */
 
+import { checkLimit, parseLimits, type LimitOverrides } from './execution-limits.ts'
 import { CAPTAIN_KEY, sanitizeKey } from './state.ts'
 
 /** Hard cap on named profiles so the usage prompt cannot grow without bound. */
@@ -18,9 +19,9 @@ export const MAX_PROFILE_TASKS = 32
 /** Protocol excerpt length in the usage / prompt listing. */
 export const PROFILE_PROTOCOL_PROMPT_LIMIT = 240
 
-const PROFILE_KEYS = ['description', 'protocol', 'executionPrompt', 'fallback', 'members', 'tasks', 'taskPlanning', 'reviewPolicy'] as const
+const PROFILE_KEYS = ['limits', 'description', 'protocol', 'executionPrompt', 'fallback', 'members', 'tasks', 'taskPlanning', 'reviewPolicy'] as const
 const REVIEW_POLICY_KEYS = ['requirementsMinRounds', 'requirementsMaxRounds', 'codeMaxRounds', 'maxRepairAttempts', 'requiredReviewers'] as const
-const MEMBER_KEYS = ['name', 'role', 'backend', 'sandbox', 'provider', 'model', 'reasoning_effort', 'executionPrompt', 'fallback', 'tool_policy'] as const
+const MEMBER_KEYS = ['name', 'role', 'timeoutMs', 'backend', 'sandbox', 'provider', 'model', 'reasoning_effort', 'executionPrompt', 'fallback', 'tool_policy'] as const
 const FALLBACK_KEYS = ['provider', 'model'] as const
 const TASK_KEYS = ['id', 'subject', 'description', 'assignee', 'dependencies'] as const
 
@@ -35,6 +36,7 @@ export interface TeamProfileMemberConfig {
   role?: string
   backend?: string
   sandbox?: string
+  timeoutMs?: number
   provider?: string
   model?: string
   reasoning_effort?: string
@@ -58,6 +60,7 @@ export interface TeamProfileTaskConfig {
 
 /** One named team-profile template from plugin config. */
 export interface TeamProfileConfig {
+  limits?: LimitOverrides
   description?: string
   protocol?: string
   executionPrompt?: string
@@ -79,6 +82,7 @@ export interface NormalizedProfileMember {
   role?: string
   backend?: string
   sandbox?: string
+  timeoutMs?: number
   provider?: string
   model?: string
   reasoningEffort?: string
@@ -99,6 +103,7 @@ export interface NormalizedProfileTask {
 
 /** A fully validated, topologically ordered team profile. */
 export interface NormalizedTeamProfile {
+  limits?: LimitOverrides
   name: string
   description?: string
   protocol?: string
@@ -309,6 +314,7 @@ function normalizeListedProfile(
   const fallback = normalizeFallback(raw['fallback'], `${path}.fallback`)
   const taskPlanning = normalizeTaskPlanning(raw['taskPlanning'], `${path}.taskPlanning`)
   const reviewPolicy = normalizeReviewPolicy(raw['reviewPolicy'], `${path}.reviewPolicy`)
+  const limits = raw.limits === undefined ? undefined : parseLimits(raw.limits)
   const membersRaw = raw['members']
   if (!Array.isArray(membersRaw) || membersRaw.length === 0) {
     throw new Error(`AgentTeams profile "${listed.name}" has no members`)
@@ -340,6 +346,7 @@ function normalizeListedProfile(
   if (tasksRaw === undefined) {
     return omitUndefined({
       name: listed.name,
+      limits,
       description,
       protocol,
       executionPrompt,
@@ -392,6 +399,7 @@ function normalizeListedProfile(
   const tasks = topoSortTasks(draftTasks, listed.name)
   return omitUndefined({
     name: listed.name,
+    limits,
     description,
     protocol,
     executionPrompt,
@@ -476,7 +484,9 @@ function normalizeMember(
   }
   const backend = optionalNonEmptyString(raw['backend'], path + '.backend')
   const sandbox = optionalNonEmptyString(raw['sandbox'], path + '.sandbox')
-  return omitUndefined({ name, role, backend, sandbox, provider, model, reasoningEffort, executionPrompt, fallback, toolPolicy })
+  const timeoutMs = raw['timeoutMs'] === undefined ? undefined : checkLimit('timeoutMs', raw['timeoutMs'])
+  if (timeoutMs !== undefined && backend !== 'codex') throw new Error(path + '.timeoutMs requires a Codex member')
+  return omitUndefined({ name, role, backend, sandbox, timeoutMs, provider, model, reasoningEffort, executionPrompt, fallback, toolPolicy })
 }
 
 function normalizeFallback(value: unknown, path: string): TeamModelFallbackConfig | undefined {

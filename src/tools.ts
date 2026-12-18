@@ -1,3 +1,4 @@
+import { checkLimit, inspectLimits, parseLimits, resolveLimits, savedLimits, validateExecutionConfig, type ExecutionConfig, type LimitOverrides } from './execution-limits.ts'
 import { codexRoute, installCodex, stopCodexMember, writeGrant, planFingerprint, needsWriteApproval, codexActivity, type CodexConfig } from './codex-runtime.ts'
 import { drainMemberChildren } from './harness-compat.ts'
 /**
@@ -117,6 +118,7 @@ export { steerCaptainReport } from './members.ts'
 
 /** Resolved plugin config consumed by the tools. */
 export interface ToolsConfig {
+  execution?: ExecutionConfig['execution']
   codex?: CodexConfig
   /** State directory name under the captain's workspace. */
   stateDir: string
@@ -142,11 +144,14 @@ export interface ToolsConfig {
 
 /** Browser/UI mutations allowed while a plan is waiting for approval. */
 export type StagedPlanMutation =
+  | { action: 'update_limits'; limits: LimitOverrides; expectedPlan?: string }
   | {
       action: 'update_member'
+      expectedPlan?: string
       memberName: string
       backend?: string
       sandbox?: string
+      timeoutMs?: number | null
       role?: string | null
       provider: string
       model: string
@@ -337,6 +342,46 @@ function requireStagedTeam(team: TeamState): void {
     throw new Error(`team "${team.name}" is already running; its plan can no longer be edited`)
   }
   if (team.halted === true) throw new Error(`team "${team.name}" is halted, not awaiting plan approval`)
+}
+
+const teamLimitsParameter = {
+  type: 'object', additionalProperties: false,
+  description: 'Team overrides within owner ceilings. Use {} to inherit. Only maxMembers applies to DSH members.',
+  properties: {
+    maxMembers: { type: 'number', description: 'Maximum active team members, excluding captain.' },
+    maxConcurrency: { type: 'number', description: 'Maximum simultaneous Codex tasks for this team.' },
+    timeoutMs: { type: 'number', description: 'Timeout per Codex invocation in milliseconds.' },
+    maxTurns: { type: 'number', description: 'Maximum Codex turns per dispatch, including the first.' },
+  },
+} as const
+const memberTimeoutParameter = { type: 'number', description: 'Optional Codex invocation timeout in milliseconds.' } as const
+
+function validateRosterLimits(config: ToolsConfig, workspace: string, team: TeamState, previous?: TeamState) {
+  // After a policy reduction, allow separate Web forms to fix one stale
+  // override at a time. New or changed requests and approval remain strict.
+  const baseline = previous && inspectLimits(config, workspace, previous.limits)
+  const limits = { ...team.limits }
+  if (previous && baseline) {
+    for (const key of Object.keys(limits) as Array<keyof LimitOverrides>) {
+      if (limits[key] === previous.limits?.[key]) limits[key] = baseline.effective[key]
+    }
+  }
+  const scoped = resolveLimits(config, workspace, limits)
+  const active = team.members.filter(m => m.status !== 'removed')
+  const previousSize = previous?.members.filter(m => m.status !== 'removed').length ?? 0
+  if (active.length > scoped.effective.maxMembers && (!baseline || active.length > previousSize
+    || previousSize <= baseline.effective.maxMembers || scoped.effective.maxMembers < baseline.effective.maxMembers)) {
+    throw new Error('maxMembers cannot be less than the current team size')
+  }
+  for (const member of active) {
+    if (member.timeoutMs !== undefined) {
+      if (member.backend !== 'codex') throw new Error('timeoutMs requires a Codex member')
+      if (member.timeoutMs !== previous?.members.find(m => m.name === member.name)?.timeoutMs) {
+        resolveLimits(config, workspace, limits, member.timeoutMs)
+      }
+    }
+  }
+  return scoped
 }
 
 function trimmedOptional(value: string | null | undefined): string | undefined {
@@ -770,6 +815,7 @@ export function stagedPlanFeedbackContext(teamName: string): string {
 export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): AgentTeamsRuntime {
   // Own the lazy worker before any asynchronous tool/route callback can race
   // with unload. Late callbacks retain a closed service and fail safely.
+  validateExecutionConfig(config)
   const auditor = workspaceAuditor(ctx)
   installRetiredMemberGuard(ctx, config.stateDir)
   installMemberDelegationGuard(ctx, config.stateDir, config.memberMaxDepth ?? 0)
@@ -785,7 +831,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   const scheduler = installTeamScheduler(ctx, { stateDir: config.stateDir, executionPrompt: config.executionPrompt, dispatch: dispatchMember })
 
 
-  const dispatchCodex = installCodex(ctx, config.codex)
+  const dispatchCodex = installCodex(ctx, config.codex, undefined, config)
   function launchCodex(captain: Agent, root: string, team: TeamState, member: TeamMember, attempt: string) {
     const workspace = workspaceOf(captain)
     let notice: TeamMessage | undefined
@@ -843,7 +889,8 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         if (attemptId !== undefined && !team.tasks.some(task => task.attemptId === attemptId && task.assignee === memberName && (task.status === 'claimed' || task.status === 'in_progress'))) return false
         if (member.backend === 'codex') {
           if (!attemptId) return false
-          codexRoute(config.codex, member, workspaceOf(captain))
+          const scoped = savedLimits(config, workspaceOf(captain), team.limits, member.timeoutMs)
+          codexRoute(scoped.codex, member, workspaceOf(captain))
           return launchCodex(captain, root, team, member, attemptId)
         }
         if (member.id !== '') return deliverToMember(ctx, captain, member.id, text, signal, mode)
@@ -890,11 +937,20 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           + 'Use agent_teams_create_task, agent_teams_add_member, agent_teams_remove_member, agent_teams_reassign_task, '
           + 'or agent_teams_update_task for other changes on a running team.')
       }
+      const previousPlan = staged ? structuredClone(fresh) : undefined
       for (const mutation of mutations) {
-        if (mutation.action === 'update_member') {
+        if ('expectedPlan' in mutation && mutation.expectedPlan !== undefined && mutation.expectedPlan !== planFingerprint(fresh)) {
+          throw new Error('Plan changed. Refresh and check limits before saving.')
+        }
+      }
+      for (const mutation of mutations) {
+        if (mutation.action === 'update_limits') {
+          if (mutation.limits === undefined) throw new Error('update_limits requires limits')
+          fresh.limits = parseLimits(mutation.limits)
+        } else if (mutation.action === 'update_member') {
           const member = requireMember(fresh, mutation.memberName)
           if (member.id !== '') throw new Error(`staged member "${member.name}" was already spawned`)
-          const cli = codexRoute(config.codex, {
+          const cli = codexRoute(resolveLimits(config, workspace).codex, {
             backend: mutation.backend ?? member.backend,
             sandbox: mutation.sandbox ?? (mutation.backend === 'dsh' ? undefined : member.sandbox),
             model: mutation.model, provider: mutation.provider, reasoningEffort: trimmedOptional(mutation.reasoningEffort),
@@ -902,6 +958,9 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           }, workspace)
           member.backend = cli?.backend
           member.sandbox = cli?.sandbox
+          if (mutation.timeoutMs != null && !cli) throw new Error('timeoutMs requires a Codex member')
+          if (!cli || mutation.timeoutMs === null) delete member.timeoutMs
+          else if (mutation.timeoutMs !== undefined) member.timeoutMs = checkLimit('timeoutMs', mutation.timeoutMs)
           const selection = cli ?? await resolveMemberLlmSelection(ctx, captain, {
             provider: mutation.provider,
             model: mutation.model,
@@ -968,6 +1027,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           fresh.members = fresh.members.filter((candidate) => candidate !== member)
         }
       }
+      if (staged) validateRosterLimits(config, workspace, fresh, previousPlan)
       validateStagedGraph(fresh, false)
       if (!staged) {
         for (const mutation of mutations) {
@@ -1004,11 +1064,12 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       // A staged removal has no child session to retain in history. Drop those
       // placeholders before transitioning to the stricter running shape.
       fresh.members = fresh.members.filter((member) => member.status !== 'removed')
+      const scoped = validateRosterLimits(config, workspace, fresh)
       validateStagedGraph(fresh, true)
       const selections = []
       for (const member of fresh.members) {
         if (member.backend === 'codex') {
-          codexRoute(config.codex, member, workspace)
+          codexRoute(scoped.codex, member, workspace)
           if (member.sandbox === 'workspace-write') {
             member.codexWriteGrants = fresh.tasks.filter(task => task.assignee === member.name).map(writeGrant)
           }
@@ -1123,6 +1184,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       name: { type: 'string', required: true, description: 'Name for the new team (used as its stable id).' },
       description: { type: 'string', description: 'Team purpose / the goal the team will work on.' },
       profile: { type: 'string', description: 'Optional configured profile name.' },
+      limits: teamLimitsParameter,
       plan: {
         type: 'object', additionalProperties: false,
         description: 'Optional complete ordinary-work roster and DAG in one atomic call, instead of separate add_member/create_task rounds. Mutually exclusive with profile. For quality gates use create_task with the explicit quality contract.',
@@ -1131,6 +1193,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             name: { type: 'string', required: true }, role: { type: 'string' },
             provider: { type: 'string' }, model: { type: 'string' }, reasoning_effort: { type: 'string' },
             backend: { type: 'string', enum: ['dsh', 'codex'], description: 'Member execution backend; default dsh. Codex CLI requires owner configuration.' },
+            timeoutMs: memberTimeoutParameter,
             sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], description: 'Codex only. Writes require an explicitly approved Web plan.' },
             executionPrompt: { type: 'string', description: 'Optional member-specific execution prompt.' },
             tool_policy: { type: 'string', description: 'Optional owner-declared tool-policy id for this member.' },
@@ -1199,6 +1262,8 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       if (teamName === '') throw new Error('team name must not be empty')
       const teamId = sanitizeKey(teamName)
       const staged = args.approval === 'required'
+      const limits = parseLimits(args.limits)
+      resolveLimits(config, workspace, limits)
       // Some models materialize optional parameters as "" instead of omitting
       // them (issue #99). The profile is optional, so treat a blank value
       // exactly like an omitted one instead of failing every create call.
@@ -1229,6 +1294,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             const now = Date.now()
             const state: TeamState = {
               name: teamName,
+              ...Object.keys(limits).length ? { limits } : {},
               id: teamId,
               description: args.description,
               captainSessionId: captain.id,
@@ -1244,6 +1310,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             return { committed: true as const, state }
           }
           return initializeProfileTeam({
+            limits,
             ctx,
             config,
             memberSelections,
@@ -1355,9 +1422,11 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             action: {
               type: 'string',
               required: true,
-              enum: ['update_member', 'update_task', 'add_task', 'remove_task', 'remove_member'],
+              enum: ['update_member', 'update_limits', 'update_task', 'add_task', 'remove_task', 'remove_member'],
             },
             member_name: { type: 'string', description: 'Member name for update_member or remove_member.' },
+            limits: teamLimitsParameter,
+            inheritTimeout: { type: 'boolean', description: 'Remove the Codex member timeout override.' },
             task_id: { type: 'string', description: 'Task id for update_task or remove_task.' },
             subject: { type: 'string', description: 'Required for add_task; optional replacement for update_task.' },
             description: { type: 'string', description: 'Optional task description.' },
@@ -1368,6 +1437,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             model: { type: 'string', description: 'Optional member model; defaults to the current staged route.' },
             reasoning_effort: { type: 'string', description: 'Optional member reasoning effort.' },
             backend: { type: 'string', enum: ['dsh', 'codex'], description: 'Member execution backend; default dsh. Codex CLI requires owner configuration.' },
+            timeoutMs: memberTimeoutParameter,
             sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], description: 'Codex only. Writes require an explicitly approved Web plan.' },
             execution_prompt: { type: 'string', description: 'Optional member-specific execution prompt.' },
             tool_policy: { type: 'string', description: 'Optional owner-declared tool-policy id for this member; an empty string clears it back to the unchanged default tool set.' },
@@ -1402,6 +1472,10 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
 
       const mutations: StagedPlanMutation[] = args.operations.map((operation, index) => {
         const label = `operation ${index + 1} (${operation.action})`
+        if (operation.action === 'update_limits') {
+          if (operation.limits === undefined) throw new Error('update_limits requires limits')
+          return { action: 'update_limits', limits: parseLimits(operation.limits) }
+        }
         if (operation.action === 'update_member') {
           const memberName = operation.member_name?.trim() ?? ''
           if (memberName === '') throw new Error(`${label} requires member_name`)
@@ -1410,6 +1484,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             action: 'update_member',
             memberName,
             backend: operation.backend ?? member.backend,
+            timeoutMs: operation.inheritTimeout ? null : operation.timeoutMs,
             sandbox: operation.sandbox ?? (operation.backend === 'dsh' ? undefined : member.sandbox),
             role: operation.role ?? member.role,
             provider: operation.provider?.trim() || member.provider || '',
@@ -1509,6 +1584,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
     parameters: {
       name: { type: 'string', required: true, description: 'Unique member name inside the team.' },
       role: { type: 'string', description: 'Role of the member (e.g. researcher, engineer, reviewer).' },
+      timeoutMs: memberTimeoutParameter,
       backend: { type: 'string', enum: ['dsh', 'codex'], description: 'Member execution backend; default dsh. Codex CLI requires owner configuration.' },
       sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], description: 'Codex only. Writes require an explicitly approved Web plan.' },
       provider: { type: 'string', description: 'Optional LLM provider route. Use only when the user explicitly requests a different provider; requires model. Omit to use the configured member route (memberLlmProvider/memberModel) or the captain\'s current route.' },
@@ -1557,10 +1633,13 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         if (fresh.members.some((candidate) => sanitizeKey(candidate.name) === memberKey)) {
           throw new Error(`member name "${args.name}" has already been used in team "${fresh.name}"`)
         }
-        if (fresh.members.filter((candidate) => candidate.status !== 'removed').length >= config.maxMembers) {
-          throw new Error(`team "${fresh.name}" is at its member cap (${config.maxMembers})`)
+        const saved = inspectLimits(config, workspace, fresh.limits)
+        const scoped = resolveLimits(config, workspace, saved.effective, args.timeoutMs)
+        if (args.timeoutMs !== undefined && args.backend !== 'codex') throw new Error('timeoutMs requires a Codex member')
+        if (fresh.members.filter((candidate) => candidate.status !== 'removed').length >= scoped.effective.maxMembers) {
+          throw new Error(`team "${fresh.name}" is at its member cap (${scoped.effective.maxMembers})`)
         }
-        const cli = codexRoute(config.codex, {
+        const cli = codexRoute(scoped.codex, {
           backend: args.backend, sandbox: args.sandbox, model: args.model, reasoningEffort: args.reasoning_effort,
           provider: trimmedOptional(args.provider), toolPolicy: trimmedOptional(args.tool_policy),
         }, workspace)
@@ -1577,7 +1656,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         const member: TeamMember = {
           id: '',
           name: memberName,
-          ...cli ? { backend: cli.backend, sandbox: cli.sandbox } : {},
+          ...cli ? { backend: cli.backend, sandbox: cli.sandbox, timeoutMs: args.timeoutMs } : {},
           role: args.role,
           provider: selection.provider,
           model: selection.model,
@@ -2529,6 +2608,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         }
         return { team, identity, captainInbox, ownInbox, memberInboxes, mailboxWarnings, mailboxWarningCount }
       })
+      const limits = inspectLimits(config, workspace, team.limits)
       const activity = memberActivity(ctx, team.members.map((member) => member.id))
       const audit = await auditor.audit(workspace, team, stateRoot)
       const members = team.members
@@ -2544,6 +2624,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
             tool_policy: member.toolPolicy ?? '',
             status: member.status,
             ...member.backend === 'codex' ? { backend: member.backend, sandbox: member.sandbox } : {},
+            ...member.backend === 'codex' ? { effectiveTimeoutMs: Math.min(member.timeoutMs ?? limits.effective.timeoutMs, limits.ceilings.timeoutMs) } : {},
             activity: member.backend === 'codex' ? codexActivity(member) : member.id !== '' ? (activity.get(member.id) ?? 'unknown') : 'unspawned',
             ...member.spawnError === undefined ? {} : { spawn_error: member.spawnError },
           }
@@ -2592,6 +2673,9 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       const result = {
         team_id: team.id,
         team_name: team.name,
+        effectiveLimits: { ...limits.effective },
+        limitCeilings: { ...limits.ceilings },
+        ...limits.over.length ? { limitsExceeded: limits.over } : {},
         description: team.description ?? '',
         phase: team.phase ?? 'running',
         halted: loop.halted,
@@ -3078,7 +3162,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         const task = requireTask(team, taskId)
         const member = requireMember(team, task.assignee ?? '')
         if (task.status !== 'pending' || task.reassigning || !needsWriteApproval(member, task)) throw new Error('Not a pending Codex write')
-        codexRoute(config.codex, member, workspace)
+        codexRoute(savedLimits(config, workspace, team.limits, member.timeoutMs).codex, member, workspace)
         member.codexWriteGrants = [...(member.codexWriteGrants ?? []), writeGrant(task)]
         await writeTeam(root, team)
       })
@@ -3103,6 +3187,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
 }
 
 async function initializeProfileTeam(input: {
+  limits: LimitOverrides
   ctx: Context
   config: ToolsConfig
   memberSelections: ReturnType<typeof installMemberSelectionRuntime>
@@ -3132,9 +3217,14 @@ async function initializeProfileTeam(input: {
       tool_policy: trimmedOptional(member.tool_policy),
     })),
   }
-  const profile = resolveTeamProfile(inlinePlan === undefined ? input.config.profiles : { [input.profileName]: inlinePlan }, input.profileName, input.config.maxMembers)
+  const workspace = workspaceOf(input.captain)
+  const { ceilings } = resolveLimits(input.config, workspace)
+  const profile = resolveTeamProfile(inlinePlan === undefined ? input.config.profiles : { [input.profileName]: inlinePlan }, input.profileName, ceilings.maxMembers)
+  const limits = { ...profile.limits, ...input.limits }
+  const scoped = resolveLimits(input.config, workspace, limits)
+  if (profile.members.length > scoped.effective.maxMembers) throw new Error('Profile exceeds the team maxMembers limit')
   const selections: Awaited<ReturnType<typeof resolveMemberLlmSelection>>[] = []
-  const cliRoutes = profile.members.map(m => codexRoute(input.config.codex, m, workspaceOf(input.captain)))
+  const cliRoutes = profile.members.map(m => codexRoute(scoped.codex, m, workspace))
   if (!input.staged && cliRoutes.some(c => c?.sandbox === 'workspace-write')) throw new Error('Codex writes require a staged plan')
   for (const [i, template] of profile.members.entries()) {
     selections.push(cliRoutes[i] ?? await resolveMemberLlmSelection(input.ctx, input.captain, {
@@ -3150,6 +3240,7 @@ async function initializeProfileTeam(input: {
   const now = Date.now()
   const seedToActual = new Map(profile.tasks.map((template, index) => [template.id, `t${index + 1}`] as const))
   const draft: TeamState = {
+    ...Object.keys(limits).length ? { limits } : {},
     name: input.teamName,
     id: input.teamId,
     description: input.description,
@@ -3177,6 +3268,7 @@ async function initializeProfileTeam(input: {
         id: '',
         name: template.name,
         ...cliRoutes[index] ? { backend: cliRoutes[index].backend, sandbox: cliRoutes[index].sandbox } : {},
+        ...template.timeoutMs === undefined ? {} : { timeoutMs: template.timeoutMs },
         role: template.role,
         provider: selection.provider,
         model: selection.model,
@@ -3205,6 +3297,7 @@ async function initializeProfileTeam(input: {
   // Roster creation is durable planning only. The scheduler starts each
   // member with its first actual task once its dependencies are satisfied.
   if (input.inlinePlan !== undefined) delete draft.profile
+  validateRosterLimits(input.config, workspace, draft)
   await createTeamDir(input.stateRoot, draft)
   return { committed: true, state: draft }
 }
@@ -3495,6 +3588,8 @@ function memberRuntime(config: ToolsConfig): MemberRuntimeConfig {
 function renderStatus(value: JsonValue): string {
   const team = value as {
     team_name: string
+    effectiveLimits?: import('./execution-limits.ts').ExecutionLimits
+    limitsExceeded?: string[]
     description?: string
     profile?: { name: string; protocol?: string; task_planning?: string }
     viewer: string
@@ -3507,6 +3602,7 @@ function renderStatus(value: JsonValue): string {
       tool_policy: string
       status: string
       activity: string
+      effectiveTimeoutMs?: number
       spawn_error?: string
     }[]
     tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; requires_write_approval?: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string }[]
@@ -3536,14 +3632,17 @@ function renderStatus(value: JsonValue): string {
     `Team "${team.team_name}"${team.description ? ` — ${team.description}` : ''}${flags.length > 0 ? ` [${flags.join(', ')}]` : ''}`,
     ...team.profile === undefined ? [] : [`Profile: ${team.profile.name}${team.profile.task_planning ? ` [${team.profile.task_planning}]` : ''}${team.profile.protocol ? ` — ${team.profile.protocol}` : ''}`],
     ...team.loop_summary ? [`Loop: ${team.loop_state ?? ''} — ${team.loop_summary}`.replace(/^Loop:  — /u, 'Loop: ')] : [],
-    `Viewing as: ${team.viewer}`,
+    ...team.effectiveLimits ? ['Team limits: ' + JSON.stringify(team.effectiveLimits)] : [],
+    ...team.limitsExceeded ? ['Owner limits exceeded: ' + team.limitsExceeded.join(', ')] : [],
+    'Viewing as: ' + team.viewer,
     `Members (${team.members.length}):`,
     ...team.members.map((member) => {
       const route = member.provider && member.model ? ` · ${member.provider}/${member.model}` : ''
       const effort = member.reasoning_effort ? ` · reasoning ${member.reasoning_effort}` : ''
       const failure = member.spawn_error === undefined ? '' : `\n      start failed: ${member.spawn_error.slice(0, 400)}`
+      const timeout = member.effectiveTimeoutMs ? ' · timeout ' + member.effectiveTimeoutMs + 'ms' : ''
       const policy = member.tool_policy ? ` · policy ${member.tool_policy}` : ''
-      return `  - ${member.name} [${member.role}] ${member.status}/${member.activity}${route}${effort}${policy}${failure}`
+      return `  - ${member.name} [${member.role}] ${member.status}/${member.activity}${route}${effort}${timeout}${policy}${failure}`
     }),
     `Tasks (${team.tasks.length}):`,
     ...team.tasks.map((task) => {

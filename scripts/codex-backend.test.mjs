@@ -121,14 +121,17 @@ test('pause drains CLI and explicitly resumes the same task; archive aborts it',
 })
 
 test('real CLI reads and writes only with explicit Web approval',{skip:!live,timeout:240000},async t=>{
-  const f=await mount(t);await writeFile(join(f.workspace,'input.txt'),'same-source-42')
-  await f.create([{...worker,model:readerModel},{...worker,name:'writer',sandbox:'workspace-write'}],[
-    {...task,subject:'Use shell to read input.txt, and put exactly its single line in output.'},
+  const f=await mount(t,{execution:{ceilings:{maxConcurrency:4,timeoutMs:180000,maxTurns:12}}})
+  await writeFile(join(f.workspace,'input.txt'),'same-source-42')
+  await f.create([{...worker,model:readerModel,timeoutMs:120000},{...worker,name:'writer',sandbox:'workspace-write'}],[
+    {...task,subject:'Read input.txt with the shell. Your only job is to return its single line exactly as the JSON output field in your response. Do not create or modify any files.'},
     {id:'two',subject:'Copy the exact input.txt bytes to result.txt in this workspace and verify them. Return completed only if this succeeds.',assignee:'writer',dependencies:['one']},
   ])
+  await f.runtime.updateStagedPlan(f.captain,'sample',{action:'update_limits',limits:{maxConcurrency:1,timeoutMs:150000,maxTurns:10}})
   await f.approve()
   const team=await until(async()=>{const s=await f.load();return s.tasks.every(t=>t.status==='completed')||s.tasks.some(t=>t.status==='failed')?s:null})
-  assert.deepEqual(team.tasks.map(x=>x.status),['completed','completed'],team.members.map(m=>m.lastError).join('; '))
+  const diagnostics=team.tasks.map((task,i)=>team.members[i].lastError ?? (task.status==='failed' ? task.output?.slice(0,240) : '')).join('; ')
+  assert.deepEqual(team.tasks.map(x=>x.status),['completed','completed'],diagnostics)
   assert.deepEqual(team.members.map(m=>[m.model,m.reasoningEffort]),[[readerModel,'high'],[model,'high']])
   assert.equal(team.tasks[0].output,'same-source-42')
   assert.equal(await readFile(join(f.workspace,'result.txt'),'utf8'),'same-source-42')

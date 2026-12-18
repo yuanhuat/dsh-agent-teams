@@ -262,6 +262,8 @@ export type MemberStatus = 'idle' | 'working' | 'removed'
 
 /** One team member: a continuable subagent plus its team-side record. */
 export interface TeamMember {
+  /** Per-invocation Codex override; absent means inherit the team's timeout. */
+  timeoutMs?: number
   /** Omitted for existing Harness members. CLI executions never own a Harness session. */
   backend?: 'dsh' | 'codex'
   sandbox?: 'read-only' | 'workspace-write'
@@ -406,6 +408,8 @@ export interface TeamRuntimeControl {
 
 /** The full durable team record. */
 export interface TeamState {
+  /** Requested limits only; evaluate against current owner policy before use. */
+  limits?: import('./execution-limits.ts').LimitOverrides
   /** Original team name. */
   name: string
   /** Sanitized directory id; the team's stable identity. */

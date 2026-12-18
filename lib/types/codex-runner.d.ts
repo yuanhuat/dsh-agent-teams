@@ -1,6 +1,10 @@
 interface CodexInput {
     executable: string;
     workspace: string;
+    workspaceIdentity?: {
+        dev: bigint;
+        ino: bigint;
+    };
     stateRoot: string;
     model: string;
     effort: string;

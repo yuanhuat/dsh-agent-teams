@@ -8,6 +8,7 @@
  * @module dsh-agent-teams/snapshot
  */
 import type { Context } from '@deepseek-ai/cordis';
+import { type ExecutionConfig, type ExecutionLimits, type LimitOverrides } from './execution-limits.ts';
 import { type SessionTelemetry } from './telemetry.ts';
 import type { MemberStatus, TeamRuntimeControlStatus, TeamState } from './types.ts';
 /** Visual task state for the activity panel. */
@@ -19,6 +20,8 @@ export interface TeamActivityMember {
     readonly role: string;
     readonly backend?: 'dsh' | 'codex';
     readonly sandbox?: 'read-only' | 'workspace-write';
+    readonly timeoutMs?: number;
+    readonly effectiveTimeoutMs?: number;
     readonly provider: string;
     readonly model: string;
     readonly reasoningEffort: string;
@@ -91,6 +94,11 @@ export interface TeamActivityRuntimeControl {
 }
 /** The full panel payload for one team. */
 export interface TeamActivitySnapshot {
+    readonly limits?: LimitOverrides;
+    readonly effectiveLimits?: ExecutionLimits;
+    readonly limitCeilings?: ExecutionLimits;
+    readonly inheritedLimits?: ExecutionLimits;
+    readonly limitsExceeded?: string[];
     readonly workspace: string;
     readonly teamId: string;
     readonly name: string;
@@ -124,6 +132,7 @@ export interface TeamActivitySnapshot {
 }
 /** Snapshot projection switches for live and archived teams. */
 export interface TeamSnapshotOptions {
+    readonly executionConfig?: ExecutionConfig;
     /** Running panels omit the long text used only by the staging editor. */
     readonly summary?: boolean;
     /** Historic review must retain members that were marked removed at shutdown. */
@@ -165,7 +174,7 @@ export declare function collectTeamsActivity(ctx: Context, roots: readonly {
     workspace: string;
     stateRoot: string;
     workspacePath?: string;
-}[], captainSessionId?: string, summary?: boolean): Promise<TeamActivitySnapshot[]>;
+}[], captainSessionId?: string, summary?: boolean, executionConfig?: ExecutionConfig): Promise<TeamActivitySnapshot[]>;
 /**
  * Collect archived teams under the given workspace state roots (the
  * `archive/` subdirectory of each state root). Used by the historic panel

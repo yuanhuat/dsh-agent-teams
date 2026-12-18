@@ -10,6 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 interface CodexInput {
   executable: string
   workspace: string
+  workspaceIdentity?: { dev: bigint; ino: bigint }
   stateRoot: string
   model: string
   effort: string
@@ -70,37 +71,64 @@ function mountCli(args: string[], executable: string, workspace: string): void {
 
 // Reject multiply linked files instead of trusting a pathname mask for an
 // inode that also has a name outside it. Do not follow links or cross devices.
-async function verifyWorkspace(workspace: string, masks: Set<string>, signal: AbortSignal) {
+async function verifyWorkspace(workspace: string, fdRoot: string, device: number, masks: Set<string>, signal: AbortSignal) {
   // Device numbers alone do not distinguish a bind mount on the same FS.
   const mountInfo = await readFile('/proc/self/mountinfo', 'utf8')
   for (const record of mountInfo.trimEnd().split('\n')) {
     const point = record.split(' ')[4]?.replace(/\\([0-7]{3})/g, (_, value) => String.fromCharCode(parseInt(value, 8)))
     if (!point || (point !== workspace && contains(workspace, point))) throw new RunnerError('Codex workspace contains a nested mount')
   }
-  const device = (await lstat(workspace)).dev
-  const dirs = [workspace]
-  while (dirs.length) {
-    const dir = dirs.pop()!
+  // Resolve every child through the held descriptor, even if the original
+  // directory is renamed or another directory takes its place mid-scan.
+  async function visit(dir: string, logical: string): Promise<void> {
     for await (const entry of await opendir(dir)) {
       if (signal.aborted) throw new RunnerError('Codex aborted')
       const path = join(dir, entry.name)
-      if (masks.has(path)) continue
-      if (entry.isSymbolicLink()) continue
+      const name = join(logical, entry.name)
+      if (masks.has(name) || entry.isSymbolicLink()) continue
       const info = await lstat(path)
       if (info.dev !== device) throw new RunnerError('Codex workspace contains a nested filesystem')
-      if (info.isDirectory()) dirs.push(path)
-      else if (!info.isFile() || info.nlink !== 1) throw new RunnerError('Codex workspace contains unsafe file aliases')
+      if (!info.isDirectory()) {
+        if (!info.isFile() || info.nlink !== 1) throw new RunnerError('Codex workspace contains unsafe file aliases')
+        continue
+      }
+      // Each child is opened relative to a pinned parent. A directory swap
+      // cannot redirect opendir to a different inode or a symlink target.
+      let child: number
+      try {
+        child = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENOENT') throw new RunnerError('Codex workspace changed')
+        throw error
+      }
+      try {
+        const actual = fstatSync(child)
+        if (actual.dev !== info.dev || actual.ino !== info.ino) throw new RunnerError('Codex workspace changed')
+        await visit('/proc/self/fd/' + child, name)
+        const after = await lstat(path)
+        if (after.dev !== info.dev || after.ino !== info.ino || !after.isDirectory()) throw new RunnerError('Codex workspace changed')
+      } finally { closeSync(child) }
     }
   }
+  await visit(fdRoot, workspace)
 }
 
-async function mountWorkspace(args: string[], input: CodexInput, home: string): Promise<string> {
+async function mountWorkspace(args: string[], input: CodexInput, home: string, fds: number[], masked: string[]): Promise<string> {
   if (!isAbsolute(input.workspace) || !isAbsolute(input.stateRoot)) throw new Error()
   const workspace = realpathSync(input.workspace)
-  if (!statSync(workspace).isDirectory() || contains(workspace, home)) throw new Error()
+  if (contains(workspace, home)) throw new Error()
+  // Hold the selected directory open through validation and the actual bind.
+  // Never ask bwrap to look up a mutable workspace alias after approval.
+  const fd = openSync(workspace, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  fds.push(fd)
+  const fdRoot = '/proc/self/fd/' + fd
+  const identity = fstatSync(fd, { bigint: true })
+  const expected = input.workspaceIdentity ?? identity
+  if (identity.dev !== expected.dev || identity.ino !== expected.ino) throw new RunnerError('Codex workspace changed')
   // Codex reads project instructions itself, before its tool sandbox applies.
   for (const file of ['AGENTS.md', 'AGENTS.override.md']) {
-    const entry = lstatSync(join(workspace, file), { throwIfNoEntry: false })
+    const entry = lstatSync(join(fdRoot, file), { throwIfNoEntry: false })
     if (entry && !entry.isFile()) throw new Error()
   }
   const masks = new Set<string>()
@@ -119,28 +147,33 @@ async function mountWorkspace(args: string[], input: CodexInput, home: string): 
     }
   }
 
-  args.push(input.sandbox === 'workspace-write' ? '--bind' : '--ro-bind', workspace, '/workspace')
+  args.push(input.sandbox === 'workspace-write' ? '--bind-fd' : '--ro-bind-fd', String(2 + fds.length), '/workspace')
   // Never ask bwrap to create a mountpoint in the host checkout or follow
   // project-controlled links while setting up a mask.
   const covered: string[] = []
   for (const path of [...masks].sort()) {
     if (covered.some(parent => contains(parent, path))) continue
     const rel = relative(workspace, path)
-    let current = workspace
+    let current = fdRoot
     for (const component of rel.split('/')) {
       current = join(current, component)
       const entry = lstatSync(current, { throwIfNoEntry: false })
       if (!entry) break
       if (entry.isSymbolicLink()) throw new Error()
-      if (current !== path) continue
+      if (current !== join(fdRoot, rel)) continue
       const dest = join('/workspace', rel)
       if (entry.isDirectory()) args.push('--tmpfs', dest, '--remount-ro', dest)
       else if (entry.isFile()) args.push('--ro-bind', '/dev/null', dest)
       else throw new Error()
       covered.push(path)
+      masked.push(dest)
     }
   }
-  await verifyWorkspace(workspace, masks, input.signal)
+  await verifyWorkspace(workspace, fdRoot, Number(identity.dev), masks, input.signal)
+  const current = lstatSync(workspace, { bigint: true })
+  if (current.dev !== identity.dev || current.ino !== identity.ino || realpathSync(input.workspace) !== workspace) {
+    throw new RunnerError('Codex workspace changed')
+  }
   return workspace
 }
 
@@ -165,11 +198,24 @@ function mountLogin(args: string[], fds: number[], home: string): void {
 // standard library. Retain only the selected HTTP provider, never arbitrary
 // commands, credential helpers, hooks, trust records, plugins or MCP servers.
 const BOOTSTRAP = String.raw`
-import json, os, subprocess, sys, tomllib
+import json, os, re, subprocess, sys, tomllib
 from pathlib import Path
 
 os.umask(0o077)
-cli, mode, limit, *command = sys.argv[1:]
+cli, mode, limit, masks, *command = sys.argv[1:]
+# Inspect the actual mount namespace, not just the host pathname. A renamed
+# workspace may have hidden a same-device bind mount from the host scan.
+allowed_masks = set(json.loads(masks))
+for record in Path('/proc/self/mountinfo').read_bytes().splitlines():
+    point = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), record.split(b' ')[4])
+    if not point.startswith(b'/workspace/'):
+        continue
+    dest = os.fsdecode(point)
+    if dest not in allowed_masks:
+        sys.exit(76)
+    allowed_masks.remove(dest)
+if allowed_masks:
+    sys.exit(76)
 Path('/etc/passwd').write_text(f'runner:x:{os.getuid()}:{os.getgid()}::/home/runner:/bin/bash\n')
 Path('/etc/group').write_text(f'runner:x:{os.getgid()}:\n')
 Path('/etc/codex/requirements.toml').write_text("""
@@ -247,11 +293,12 @@ async function argumentsFor(input: CodexInput, fds: number[]): Promise<string[]>
     '/etc/nsswitch.conf', '/etc/ssl/certs/ca-certificates.crt', '/etc/pki/tls/certs/ca-bundle.crt']) {
     args.push('--ro-bind-try', path, path)
   }
-  const workspace = await mountWorkspace(args, input, home)
+  const masked: string[] = []
+  const workspace = await mountWorkspace(args, input, home, fds, masked)
   mountCli(args, input.executable, workspace)
   mountLogin(args, fds, home)
   return [...args, '--chdir', '/workspace', '--', '/usr/bin/python3', '-I', '-S', '-c', BOOTSTRAP,
-    CLI, input.sandbox, String(MAX_ANSWER), 'exec', '--ephemeral', '--skip-git-repo-check',
+    CLI, input.sandbox, String(MAX_ANSWER), JSON.stringify(masked), 'exec', '--ephemeral', '--skip-git-repo-check',
     '--sandbox', input.sandbox, '--model', input.model, '-c', 'model_reasoning_effort=' + JSON.stringify(input.effort),
     '--output-last-message', '/private/answer', '-']
 }
@@ -262,6 +309,7 @@ const FAILURES: Record<number, string> = {
   73: 'Codex tool isolation check failed',
   74: 'Codex exec failed, check login and model availability',
   75: 'Codex did not produce a final answer',
+  76: 'Codex mounted workspace contains an unexpected mount',
 }
 
 /** Run one authorized turn. The caller owns result validation and team state. */

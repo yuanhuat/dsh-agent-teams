@@ -192,3 +192,11 @@ test('timeout and abort terminate the process tree including a detached descenda
   await delay(800)
   assert.equal(existsSync(join(input.workspace, 'late')), false)
 })
+
+test('reject a directory different from the workspace authorized by the scheduler', linux, async t => {
+  const input = await fixture(t)
+  const { stat } = await import('node:fs/promises')
+  const { dev, ino } = await stat(input.stateRoot, { bigint: true })
+  await assert.rejects(runCodex({ ...input, workspaceIdentity: { dev, ino } }), /workspace changed/)
+  assert.equal(existsSync(join(input.workspace, 'written')), false)
+})

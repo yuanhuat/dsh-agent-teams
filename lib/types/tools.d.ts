@@ -1,3 +1,4 @@
+import { type ExecutionConfig, type LimitOverrides } from './execution-limits.ts';
 import { type CodexConfig } from './codex-runtime.ts';
 /**
  * The `agent_teams_*` model-facing tools.
@@ -19,6 +20,7 @@ import { type TeamState, type TeamTask } from './types.ts';
 export { steerCaptainReport } from './members.ts';
 /** Resolved plugin config consumed by the tools. */
 export interface ToolsConfig {
+    execution?: ExecutionConfig['execution'];
     codex?: CodexConfig;
     /** State directory name under the captain's workspace. */
     stateDir: string;
@@ -43,10 +45,16 @@ export interface ToolsConfig {
 }
 /** Browser/UI mutations allowed while a plan is waiting for approval. */
 export type StagedPlanMutation = {
+    action: 'update_limits';
+    limits: LimitOverrides;
+    expectedPlan?: string;
+} | {
     action: 'update_member';
+    expectedPlan?: string;
     memberName: string;
     backend?: string;
     sandbox?: string;
+    timeoutMs?: number | null;
     role?: string | null;
     provider: string;
     model: string;

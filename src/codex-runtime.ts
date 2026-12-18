@@ -1,12 +1,13 @@
 /** Native CLI execution. Only this host side holds the task attempt capability. */
 import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { TeamMember, TeamState, TeamTask, TeamMessage } from './types.ts'
 import { acknowledgeMailbox, isMemberAdmitted, readTeam, withTeamLock, writeTeam } from './state.ts'
 import { readCurrentMailboxLocked } from './mailbox.ts'
 import { runCodex } from './codex-runner.ts'
+import { resolveLimits, savedLimits, type ExecutionConfig } from './execution-limits.ts'
 
 export interface CodexConfig {
   enabled?: boolean
@@ -118,16 +119,86 @@ type Dispatch = {
   settled: () => Promise<void>
 }
 
-/** One bounded queue per plugin instance, not per team. Never wait for a CLI under the team lock. */
-export function installCodex(ctx: Context, config?: CodexConfig, execute = runCodex) {
+type Scope = { workspaceKey: string; teamKey: string; order: number }
+type Waiting = {
+  scope: Scope
+  limits: () => ReturnType<typeof resolveLimits>
+  admit: () => void
+  reject: (error: unknown) => void
+}
+
+/** One queue per plugin. Never wait for a slot or a CLI under the team lock. */
+export function installCodex(ctx: Context, config?: CodexConfig, execute = runCodex, policy?: ExecutionConfig) {
+  const owner = policy ?? { codex: config }
   const owned = new Set<Job>()
-  const pending: Array<() => void> = []
-  const limit = config?.maxConcurrency ?? 2
+  const waiting = new Set<Waiting>()
+  // Reservations are ordered separately from running CLI calls. A live
+  // reduction must evict the newest reservations, never the oldest.
+  const preparing = new Set<Scope>()
+  const workspaces = new Map<string, number>()
+  const teams = new Map<string, number>()
+  let sequence = 0
   let busy = 0
-  let closed = false
-  if (config?.enabled && (!Number.isSafeInteger(limit) || limit < 1 || limit > 32)) throw new Error('Invalid codex.maxConcurrency')
-  const pump = () => { while (busy < limit && pending.length) pending.shift()!() }
-  if (config?.enabled) ctx.effect(() => async () => {
+  let closed = !owner.codex?.enabled
+  const legacy = owner.codex?.maxConcurrency
+  if (!closed && legacy !== undefined && (!Number.isSafeInteger(legacy) || legacy < 1)) throw new Error('Invalid codex.maxConcurrency')
+
+  function count(map: Map<string, number>, key: string, delta: number) {
+    const value = (map.get(key) ?? 0) + delta
+    if (value) map.set(key, value)
+    else map.delete(key)
+  }
+
+  function adjustUsage(scope: Scope, delta: 1 | -1) {
+    busy += delta
+    count(workspaces, scope.workspaceKey, delta)
+    count(teams, scope.teamKey, delta)
+  }
+
+  function fits(scope: Scope, limits: ReturnType<typeof resolveLimits>, additional: 0 | 1) {
+    return busy + additional <= limits.global.maxConcurrency
+      && (workspaces.get(scope.workspaceKey) ?? 0) + additional <= limits.ceilings.maxConcurrency
+      && (teams.get(scope.teamKey) ?? 0) + additional <= limits.effective.maxConcurrency
+  }
+
+  // Set iteration preserves arrival order. Skip saturated scopes without moving
+  // them behind newer arrivals. Reserve all three counters before yielding.
+  function pump() {
+    if (closed) return
+    for (const entry of [...waiting].sort((a, b) => a.scope.order - b.scope.order)) {
+      try {
+        const limits = entry.limits()
+        if (busy >= limits.global.maxConcurrency) break
+        if (!fits(entry.scope, limits, 1)) continue
+        adjustUsage(entry.scope, 1)
+        preparing.add(entry.scope)
+        entry.admit()
+      } catch (error) {
+        entry.reject(error)
+      }
+      waiting.delete(entry)
+    }
+  }
+
+  function acquire(scope: Scope, limits: Waiting['limits'], signal: AbortSignal) {
+    return new Promise<boolean>((resolve, reject) => {
+      if (closed || signal.aborted) return resolve(false)
+      function cancel() {
+        waiting.delete(entry)
+        resolve(false)
+      }
+      const entry = {
+        scope, limits,
+        admit() { signal.removeEventListener('abort', cancel); resolve(true) },
+        reject(error: unknown) { signal.removeEventListener('abort', cancel); reject(error) },
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      waiting.add(entry)
+      pump()
+    })
+  }
+
+  if (!closed) ctx.effect(() => async () => {
     closed = true
     for (const job of owned) job.controller.abort()
     await Promise.all([...owned].map(job => job.done))
@@ -146,48 +217,104 @@ export function installCodex(ctx: Context, config?: CodexConfig, execute = runCo
         return fn(team, member, task)
       })
     try {
-      for (let turn = 0; ; turn++) {
-        if (turn >= 8) throw new Error('Codex guidance limit exceeded')
-        const next = await locked(async (team, member, task) => {
-          const route = codexRoute(config, member, workspace)
+      let requested = d.team.limits
+      let timeoutMs = d.member.timeoutMs
+      let turn = 0
+      const { workspaceKey, ceilings } = savedLimits(owner, workspace, requested, timeoutMs)
+      const { dev, ino } = statSync(workspaceKey, { bigint: true })
+      const scope = { workspaceKey, teamKey: JSON.stringify([workspaceKey, d.team.id]), order: ++sequence }
+      const limits = () => {
+        // Already-persisted requests can predate an owner reduction. Bound
+        // them on admission; later policy changes are rechecked strictly.
+        const bounded = { ...requested }
+        for (const name of Object.keys(ceilings) as Array<keyof typeof ceilings>) {
+          const value = bounded[name]
+          if (value !== undefined) bounded[name] = Math.min(value, ceilings[name])
+        }
+        const current = resolveLimits(owner, workspace, bounded,
+          timeoutMs === undefined ? undefined : Math.min(timeoutMs, ceilings.timeoutMs))
+        if (current.workspaceKey !== workspaceKey) throw new Error('Codex workspace changed')
+        if (turn >= current.effective.maxTurns) throw new Error('Codex guidance limit exceeded')
+        return current
+      }
+      // A continuation joins the tail so a stream of guidance cannot monopolize a slot.
+      while (await acquire(scope, limits, signal)) {
+        try {
+          if (signal.aborted) return
+          const next = await locked(async (team, member, task) => {
+            const sandbox = effectiveSandbox(member, task)
+            const mail = await readCurrentMailboxLocked(root, team, member.name)
+            task.status = 'in_progress'
+            task.updatedAt = Date.now()
+            member.status = 'working'
+            delete member.lastError
+            await writeTeam(root, team, { signal, onCommit() {} })
+            return { team, member, signature: writeGrant(task), sandbox, mail,
+              prompt: promptFor(team, member, task, mail, d.instructions) }
+          })
+          if (!next || signal.aborted) return
+          // Recheck the durable request and current owner after all asynchronous preparation.
+          const { team, member, mail, signature, sandbox, prompt } = next
+          requested = team.limits
+          timeoutMs = member.timeoutMs
+          const current = limits()
+          const route = codexRoute(current.codex, member, workspaceKey)
           if (!route) throw new Error('Invalid Codex route')
-          const sandbox = effectiveSandbox(member, task)
-          const mail = await readCurrentMailboxLocked(root, team, member.name)
-          task.status = 'in_progress'
-          task.updatedAt = Date.now()
-          member.status = 'working'
-          delete member.lastError
-          await writeTeam(root, team)
-          return { signature: writeGrant(task), model: route.model, effort: route.reasoningEffort, sandbox, mail,
-            prompt: promptFor(team, member, task, mail, d.instructions) }
-        })
-        if (!next || signal.aborted) return
-        const { mail, signature, ...args } = next
-        const result = await execute({ ...args, workspace, stateRoot: root, signal,
-          executable: config?.executable || '/usr/bin/codex', timeoutMs: config?.timeoutMs ?? 900000 })
-        const again = await locked(async (team, member, task) => {
-          if (writeGrant(task) !== signature || effectiveSandbox(member, task) !== args.sandbox) throw new Error('Codex contract changed during execution')
-          const received = mail.map(m => m.id)
-          const pending = await readCurrentMailboxLocked(root, team, member.name)
-          if (pending.some(m => !received.includes(m.id))) {
-            // Until terminal validation succeeds the next snapshot must carry
-            // every instruction, including those from earlier CLI turns.
-            task.output = d.summary(result).slice(0, 8000)
-            await writeTeam(root, team)
-            return true
+          // A valid owner reduction during preparation can require waiting again.
+          preparing.delete(scope)
+          if (!fits(scope, current, 0)) {
+            let globalCount = busy
+            let workspaceCount = workspaces.get(workspaceKey) ?? 0
+            let teamCount = teams.get(scope.teamKey) ?? 0
+            for (const pending of preparing) {
+              if (pending.order < scope.order) continue
+              globalCount--
+              if (pending.workspaceKey === workspaceKey) workspaceCount--
+              if (pending.teamKey === scope.teamKey) teamCount--
+            }
+            if (globalCount > current.global.maxConcurrency || workspaceCount > current.ceilings.maxConcurrency
+              || teamCount > current.effective.maxConcurrency) continue
           }
-          await d.finish(team, member, task, result)
-          await acknowledgeMailbox(root, team.id, member.name, received)
-          return false
-        })
-        if (!again) return
+          turn++
+          const result = await execute({ workspace: workspaceKey, workspaceIdentity: { dev, ino },
+            stateRoot: join(workspaceKey, relative(workspace, root)), signal, sandbox, prompt,
+            model: route.model, effort: route.reasoningEffort,
+            executable: current.codex?.executable || '/usr/bin/codex', timeoutMs: current.effective.timeoutMs })
+          if (signal.aborted) return
+          const again = await locked(async (team, member, task) => {
+            if (writeGrant(task) !== signature || effectiveSandbox(member, task) !== sandbox) throw new Error('Codex contract changed during execution')
+            const received = mail.map(m => m.id)
+            const pending = await readCurrentMailboxLocked(root, team, member.name)
+            if (signal.aborted) return
+            if (pending.some(m => !received.includes(m.id))) {
+              // Until terminal validation succeeds the next snapshot must carry
+              // every instruction, including those from earlier CLI turns.
+              task.output = d.summary(result).slice(0, 8000)
+              await writeTeam(root, team)
+              return true
+            }
+            await d.finish(team, member, task, result)
+            await acknowledgeMailbox(root, team.id, member.name, received)
+            return false
+          })
+          if (!again) return
+          scope.order = ++sequence
+          if (turn >= current.effective.maxTurns) throw new Error('Codex guidance limit exceeded')
+        } finally {
+          preparing.delete(scope)
+          adjustUsage(scope, -1)
+          pump()
+        }
       }
     } catch (error) {
+      if (signal.aborted) return
       // Arbitrary CLI output, environment and invocation details never enter errors.
       const reason = error instanceof Error && /^Codex [a-zA-Z0-9 ._-]{1,100}$/.test(error.message)
         ? error.message : 'Codex execution or result validation failed'
       await locked(async (team, member, task) => {
-        if ((await readCurrentMailboxLocked(root, team, member.name)).length) {
+        const mail = await readCurrentMailboxLocked(root, team, member.name)
+        if (signal.aborted) return
+        if (mail.length) {
           // Never close an attempt with pending guidance: preserve the mailbox
           // and the exact attempt for an explicit resume, admitting live peers.
           member.status = 'idle'
@@ -209,31 +336,19 @@ export function installCodex(ctx: Context, config?: CodexConfig, execute = runCo
 
   return (d: Dispatch): boolean => {
     const id = key(d.team, d.member)
-    if (closed || !config?.enabled || jobs.has(id)) return false
+    if (closed || !owner.codex?.enabled || jobs.has(id)) return false
     const controller = new AbortController()
     const job: Job = { controller, done: Promise.resolve() }
     jobs.set(id, job)
     owned.add(job)
-    job.done = new Promise<void>(resolve => {
-      const launch = () => {
-        busy++
-        controller.signal.removeEventListener('abort', cancel)
-        void perform(d, controller.signal).catch(() => ctx.logger.warn('agent-teams: Codex persistence failed; inspect current attempt'))
-          .finally(() => { busy--; resolve(); pump() })
-      }
-      function cancel() {
-        const index = pending.indexOf(launch)
-        if (index >= 0) pending.splice(index, 1)
-        resolve()
-      }
-      controller.signal.addEventListener('abort', cancel, { once: true })
-      pending.push(launch)
-      pump()
-    }).finally(() => {
-      jobs.delete(id)
-      owned.delete(job)
-      if (!closed && !controller.signal.aborted) void d.settled().catch(() => ctx.logger.warn('agent-teams: Codex follow-up failed'))
-    })
+    job.done = perform(d, controller.signal)
+      .catch(() => ctx.logger.warn('agent-teams: Codex persistence failed; inspect current attempt'))
+      .then(async () => {
+        jobs.delete(id)
+        if (!closed && !controller.signal.aborted) await d.settled()
+      })
+      .catch(() => ctx.logger.warn('agent-teams: Codex follow-up failed'))
+      .finally(() => { owned.delete(job) })
     return true
   }
 }

@@ -35,6 +35,8 @@ export interface ActivityMember {
     readonly role: string;
     readonly backend?: 'dsh' | 'codex';
     readonly sandbox?: 'read-only' | 'workspace-write';
+    readonly timeoutMs?: number;
+    readonly effectiveTimeoutMs?: number;
     readonly provider?: string;
     readonly model?: string;
     readonly reasoningEffort?: string;
@@ -107,6 +109,13 @@ export interface ActivityRuntimeControl {
     readonly memberErrors?: Readonly<Record<string, string>>;
     readonly resumeEligibleCount: number;
 }
+/** Member count covers the entire roster. The other limits apply to Codex only. */
+export type ExecutionLimits = {
+    maxMembers: number;
+    maxConcurrency: number;
+    timeoutMs: number;
+    maxTurns: number;
+};
 /** One team snapshot (mirrors the host TeamActivitySnapshot). */
 export interface ActivityTeam {
     readonly workspace: string;
@@ -121,6 +130,11 @@ export interface ActivityTeam {
     };
     readonly captainTelemetry?: ActivitySessionTelemetry;
     readonly phase: 'staged' | 'running';
+    readonly limits?: Partial<ExecutionLimits>;
+    readonly effectiveLimits?: ExecutionLimits;
+    readonly limitCeilings?: ExecutionLimits;
+    readonly inheritedLimits?: ExecutionLimits;
+    readonly limitsExceeded?: readonly string[];
     readonly planFingerprint?: string;
     readonly planReviewState?: 'awaiting_review' | 'awaiting_feedback';
     readonly halted?: boolean;

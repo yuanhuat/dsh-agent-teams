@@ -22,18 +22,18 @@
 
 ## 安装
 
-**[AgentTeams v0.1.35](https://github.com/yuanhuat/dsh-agent-teams/releases/tag/v0.1.35)** 是本仓库的 GitHub 发行版，不是上游 npm 包。推荐使用 DeepSeek Harness 0.2.2-rc.5。原生 Codex 队员默认关闭，启用条件与配置见[使用说明](./docs/codex-members.md)。
+**[AgentTeams v0.1.36](https://github.com/yuanhuat/dsh-agent-teams/releases/tag/v0.1.36)** 是本仓库的 GitHub 发行版，不是上游 npm 包。推荐使用 DeepSeek Harness 0.2.2-rc.5。原生 Codex 队员默认关闭，启用条件与配置见[使用说明](./docs/codex-members.md)。
 
 ### 桌面端
 
-在「插件 → 添加插件」输入 `github:yuanhuat/dsh-agent-teams#v0.1.35`。若要固定到具体提交，请把标签替换为发行页对应的完整 40 位提交号。
+在「插件 → 添加插件」输入 `github:yuanhuat/dsh-agent-teams#v0.1.36`。若要固定到具体提交，请把标签替换为发行页对应的完整 40 位提交号。
 
 ### CLI / Web
 
 以下命令将发布标签解析为完整提交号，并更新 web 配置。请按需替换配置名称。
 
 ```sh
-sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0.1.35 | cut -f1)
+sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0.1.36 | cut -f1)
 [ "${#sha}" -eq 40 ] && dsh plugin --profile web add "github:yuanhuat/dsh-agent-teams#$sha"
 ```
 
@@ -56,6 +56,8 @@ sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0
 </p>
 
 ## 常用配置
+
+**分层配置**：管理员设置全局与工作区默认值、上限和授权；团队可在审批前调整人数、并发、超时和续接轮数，Codex 队员可单独覆盖超时。[配置示例与迁移说明](./docs/codex-members.md#scoped-limits)
 
 **原生 Codex CLI 队员（本 GitHub 分支）**：[配置、审批与 Linux 环境要求](./docs/codex-members.md)。默认关闭，原有队员继续使用 DSH。
 

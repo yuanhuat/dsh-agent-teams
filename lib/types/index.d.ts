@@ -20,12 +20,15 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
+import { type ExecutionConfig } from './execution-limits.ts';
 import { type TeamProfileConfig } from './profiles.ts';
 import { type MemberToolPolicy } from './tool-policies.ts';
 export declare const name = "agent-teams";
 export declare const inject: string[];
 /** Plugin configuration. */
 export interface Config {
+    /** Owner-level defaults and ceilings; workspace rules match exact canonical paths. */
+    execution?: ExecutionConfig['execution'];
     /** Optional trusted Linux CLI executor. Disabled unless explicitly configured. */
     codex?: import('./codex-runtime.ts').CodexConfig;
     /**

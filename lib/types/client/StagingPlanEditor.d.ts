@@ -18,4 +18,4 @@ export declare function StagingPlanEditor({ team, modelDirectory, onContinuePlan
     readonly onContinuePlanning: () => void;
     readonly onDiscarded: () => void;
     readonly t: AgentTeamsTranslate;
-}): import("react").JSX.Element;
+}): import("react").JSX.Element | null;

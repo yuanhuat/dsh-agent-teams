@@ -13,6 +13,7 @@
  * @module dsh-agent-teams/state
  */
 
+import { isValidLimits } from './execution-limits.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -989,6 +990,7 @@ function isFiniteNumber(value: unknown): value is number {
 /** Validate one member record at the durable JSON boundary. */
 function isTeamMember(value: unknown): value is TeamMember {
   if (!isRecord(value)) return false
+  if (value.timeoutMs !== undefined && (value.backend !== 'codex' || !isValidLimits({ timeoutMs: value.timeoutMs }))) return false
   if (value.backend !== undefined && value.backend !== 'dsh' && value.backend !== 'codex') return false
   if (value.backend === 'codex' && (value.id !== '' || value.provider !== 'codex' || !isOptionalNonBlankString(value.model)
     || !value.model || value.toolPolicy !== undefined || value.toolFilter !== undefined || value.fallback !== undefined)) return false
@@ -1325,6 +1327,7 @@ function isTeamRuntimeControl(value: unknown): value is TeamRuntimeControl {
 function isTeamState(value: unknown, expectedId: string): value is TeamState {
   if (!isRecord(value)) return false
   const validShape = value['id'] === expectedId
+    && isValidLimits(value.limits)
     && typeof value['name'] === 'string'
     && value['name'].trim() !== ''
     && isOptionalString(value['description'])

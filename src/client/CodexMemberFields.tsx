@@ -1,11 +1,14 @@
 /** CLI route names are configured by the owner independently of the DSH catalog. */
 import type { AgentTeamsTranslate } from './locales.ts'
 import type { StagedMemberDraftFields } from './team-running.ts'
+import { ExecutionLimitField } from './ExecutionLimitField.tsx'
 import css from './ActivityPanel.module.css'
 
-export function CodexMemberFields({ draft, onChange, t }: {
+export function CodexMemberFields({ draft, effectiveTimeoutMs, timeoutCeiling, onChange, t }: {
   readonly draft: StagedMemberDraftFields
-  readonly onChange: (fields: Partial<Pick<StagedMemberDraftFields, 'sandbox' | 'model' | 'reasoningEffort'>>) => void
+  readonly effectiveTimeoutMs?: number
+  readonly timeoutCeiling?: number
+  readonly onChange: (fields: Partial<Pick<StagedMemberDraftFields, 'sandbox' | 'model' | 'reasoningEffort' | 'timeoutMs'>>) => void
   readonly t: AgentTeamsTranslate
 }) {
   return (
@@ -43,6 +46,14 @@ export function CodexMemberFields({ draft, onChange, t }: {
           />
         </label>
       </div>
+      <ExecutionLimitField
+        name="timeoutMs"
+        value={draft.timeoutMs}
+        effective={effectiveTimeoutMs}
+        ceiling={timeoutCeiling}
+        onChange={(timeoutMs) => onChange({ timeoutMs })}
+        t={t}
+      />
     </>
   )
 }

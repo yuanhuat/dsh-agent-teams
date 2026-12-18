@@ -8,6 +8,7 @@
  *
  * @module dsh-agent-teams/profiles
  */
+import { type LimitOverrides } from './execution-limits.ts';
 /** Hard cap on named profiles so the usage prompt cannot grow without bound. */
 export declare const MAX_TEAM_PROFILES = 16;
 /** Hard cap on seed tasks per profile. The software-delivery example has 13. */
@@ -24,6 +25,7 @@ export interface TeamProfileMemberConfig {
     role?: string;
     backend?: string;
     sandbox?: string;
+    timeoutMs?: number;
     provider?: string;
     model?: string;
     reasoning_effort?: string;
@@ -45,6 +47,7 @@ export interface TeamProfileTaskConfig {
 }
 /** One named team-profile template from plugin config. */
 export interface TeamProfileConfig {
+    limits?: LimitOverrides;
     description?: string;
     protocol?: string;
     executionPrompt?: string;
@@ -65,6 +68,7 @@ export interface NormalizedProfileMember {
     role?: string;
     backend?: string;
     sandbox?: string;
+    timeoutMs?: number;
     provider?: string;
     model?: string;
     reasoningEffort?: string;
@@ -83,6 +87,7 @@ export interface NormalizedProfileTask {
 }
 /** A fully validated, topologically ordered team profile. */
 export interface NormalizedTeamProfile {
+    limits?: LimitOverrides;
     name: string;
     description?: string;
     protocol?: string;

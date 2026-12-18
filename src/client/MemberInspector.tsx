@@ -216,6 +216,9 @@ export function MemberInspector({
           <span className={css.metaLabel}>{t('plan.member.backend')}</span>
           <span className={css.metaValue}>
             {memberBackendLabel(member)}
+            {codex && member.effectiveTimeoutMs !== undefined && (
+              <span className={css.badge}>{t('limits.memberTimeout', { value: member.effectiveTimeoutMs })}</span>
+            )}
             {member.activity === 'working' && <span className={css.badge}>{t('member.state.working')}</span>}
           </span>
         </div>

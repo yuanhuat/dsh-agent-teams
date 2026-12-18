@@ -12,11 +12,13 @@ import { Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { requestActivityRefresh, type ActivityMember, type ActivityTask, type ActivityTeam } from './activity-monitor.ts'
 import { memberBackendLabel, memberRouteLabel } from './activity-model.ts'
 import { CodexMemberFields } from './CodexMemberFields.tsx'
+import { ExecutionLimitField } from './ExecutionLimitField.tsx'
+import { limitFields, limitMinimum, pendingLimitEdits, stagedLimits, validLimit, type LimitEdits } from './execution-limits.ts'
 import { memberArtUrl } from './artwork.ts'
 import type { AgentTeamsTranslate } from './locales.ts'
 import {
   dshModelMembers, filterReasoningEfforts, reapplyStagedMemberDraft,
-  stagedMemberDraft, switchStagedBackend, type StagedMemberDraftFields,
+  stagedMemberDraft, stagedMemberUpdate, switchStagedBackend, type StagedMemberDraftFields,
 } from './team-running.ts'
 import css from './ActivityPanel.module.css'
 
@@ -468,9 +470,102 @@ function StagedBatchModelBar({ team, members, modelDirectory, selectedNames, pen
   )
 }
 
+function StagedLimitsEditor({ team, onPendingChange, t }: {
+  readonly team: ActivityTeam
+  readonly onPendingChange: EditorPendingChange
+  readonly t: AgentTeamsTranslate
+}) {
+  const bodyId = useId()
+  const [open, setOpen] = useState(true)
+  const [edits, setEdits] = useState<LimitEdits>({})
+  const draftVersion = useRef<string | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState<PlanFeedback>()
+  useDismissSuccess(feedback, setFeedback)
+  const { limits, dirty, valid } = stagedLimits(team, edits)
+  const stale = dirty && draftVersion.current !== team.planFingerprint
+  // Keep approval blocked until the refreshed plan reflects the save.
+  const pending = dirty || busy
+
+  useEffect(() => {
+    onPendingChange('limits', pending)
+    return () => { onPendingChange('limits', false) }
+  }, [pending, onPendingChange])
+
+  useEffect(() => {
+    setEdits((current) => pendingLimitEdits(team.limits, current))
+  }, [team.limits])
+
+  const save = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault()
+    if (team.phase !== 'staged' || busy || stale || !dirty || !valid) return
+    setBusy(true)
+    setFeedback(undefined)
+    try {
+      await mutatePlan({
+        sessionId: team.captainSessionId,
+        teamId: team.teamId,
+        action: 'update_limits',
+        planFingerprint: draftVersion.current,
+        limits,
+      })
+      requestActivityRefresh()
+      setFeedback({ tone: 'success', message: t('plan.saved') })
+    } catch (error: unknown) {
+      setFeedback({ tone: 'error', message: t('plan.failed', { message: errorMessage(error) }) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className={css.planSection} data-plan-limits>
+      <button type="button" className={css.planSectionToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
+        <span>
+          <strong>{t('limits.title')}</strong>
+          {dirty && <em className={css.planDirty}>{t('plan.unsaved')}</em>}
+        </span>
+        <DisclosureChevron open={open} />
+      </button>
+      <div hidden={!open}>
+        <form id={bodyId} className={css.planCard} onSubmit={(event) => { void save(event) }}>
+          <div className={css.planCardBody}>
+            <fieldset disabled={busy}>
+              <div className={css.planGrid}>
+                {limitFields.map((key) => (
+                  <ExecutionLimitField
+                    key={key}
+                    name={key}
+                    minimum={limitMinimum(key, team.members.length)}
+                    value={limits[key]}
+                    effective={edits[key] === null ? team.inheritedLimits?.[key] : team.effectiveLimits?.[key]}
+                    ceiling={team.limitCeilings?.[key]}
+                    onChange={(value) => {
+                      if (!dirty) draftVersion.current = team.planFingerprint
+                      setEdits(pendingLimitEdits(team.limits, { ...edits, [key]: value ?? null }))
+                      setFeedback(undefined)
+                    }}
+                    t={t}
+                  />
+                ))}
+              </div>
+            </fieldset>
+            <span className={css.planActions}>
+              <Feedback value={feedback} />
+              {dirty && <button type="button" disabled={busy} onClick={() => { setEdits({}); setFeedback(undefined) }}>{t('plan.cancel')}</button>}
+              {stale && <span role="alert">{t('limits.conflict')}</span>}
+              <button type="submit" disabled={busy || stale || !dirty || !valid}>{busy ? t('plan.saving') : t('plan.save')}</button>
+            </span>
+          </div>
+        </form>
+      </div>
+    </section>
+  )
+}
+
 function memberSignature(fields: StagedMemberDraftFields): string {
-  const { backend, sandbox, role, provider, model, reasoningEffort, executionPrompt } = fields
-  return JSON.stringify([backend, sandbox, role, provider, model, reasoningEffort, executionPrompt])
+  const { backend, sandbox, timeoutMs, role, provider, model, reasoningEffort, executionPrompt } = fields
+  return JSON.stringify([backend, sandbox, String(timeoutMs ?? ''), role, provider, model, reasoningEffort, executionPrompt])
 }
 
 function StagedMemberEditor({ team, member, modelDirectory, selectable, selected, onToggleSelect, onPendingChange, t }: {
@@ -497,8 +592,10 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
   useDismissSuccess(feedback, setFeedback)
   const signature = memberSignature(draft)
   const dirty = signature !== savedSignature
+  const validTimeout = backend !== 'codex' || validLimit(draft.timeoutMs, team.limitCeilings?.timeoutMs)
   // Keep the DSH batch picker off a switched member until the roster refresh arrives.
   const pending = dirty || busy || backend !== latestFields.backend || draft.sandbox !== latestFields.sandbox
+    || draft.timeoutMs !== latestFields.timeoutMs
 
   useEffect(() => {
     onPendingChange(`member:${member.name}`, pending)
@@ -540,7 +637,7 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
   }
   const persist = async (selection?: PlanModelSelection): Promise<void> => {
     const next = selection === undefined ? draft : { ...draft, ...selection }
-    if (busy || conflict || next.provider.trim() === '' || next.model.trim() === '') return
+    if (busy || conflict || !validTimeout || next.provider.trim() === '' || next.model.trim() === '') return
     setDraft(next)
     setBusy(true)
     setFeedback(undefined)
@@ -549,8 +646,9 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
         sessionId: team.captainSessionId,
         teamId: team.teamId,
         action: 'update_member',
+        planFingerprint: team.planFingerprint,
         memberName: member.name,
-        ...next,
+        ...stagedMemberUpdate(next, baselineRef.current),
       })
       setSavedSignature(memberSignature(next))
       baselineRef.current = next
@@ -634,7 +732,13 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
               </select>
             </label>
             {backend === 'codex' ? (
-              <CodexMemberFields draft={draft} onChange={edit} t={t} />
+              <CodexMemberFields
+                draft={draft}
+                effectiveTimeoutMs={member.backend === 'codex' ? member.effectiveTimeoutMs : team.effectiveLimits?.timeoutMs}
+                timeoutCeiling={team.limitCeilings?.timeoutMs}
+                onChange={edit}
+                t={t}
+              />
             ) : modelDirectory === undefined ? (
               <span className={css.planModelNotice}>{t('plan.model.empty')}</span>
             ) : (
@@ -652,7 +756,7 @@ function StagedMemberEditor({ team, member, modelDirectory, selectable, selected
           </fieldset>
           <span className={css.planActions}>
             <Feedback value={feedback} />
-            <button type="submit" disabled={busy || conflict || !dirty || provider.trim() === '' || model.trim() === ''}>
+            <button type="submit" disabled={busy || conflict || !dirty || !validTimeout || provider.trim() === '' || model.trim() === ''}>
               {busy ? t('plan.saving') : t('plan.save')}
             </button>
           </span>
@@ -861,6 +965,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
   }
 
   const approve = async (): Promise<void> => {
+    if (busy || !runnable || hasPendingEdits) return
     setBusy(true)
     setFeedback(undefined)
     try {
@@ -913,6 +1018,7 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
     }
   }
 
+  if (team.phase !== 'staged') return null
   return (
     <section className={css.planEditor} data-staging-editor>
       <header className={css.planHeader}>
@@ -942,6 +1048,8 @@ export function StagingPlanEditor({ team, modelDirectory, onContinuePlanning, on
         <li><span>2</span>{t('plan.flow.spawn')}</li>
         <li><span>3</span>{t('plan.flow.run')}</li>
       </ol>
+
+      <StagedLimitsEditor team={team} onPendingChange={onPendingChange} t={t} />
 
       <section className={css.planSection}>
         <button type="button" className={css.planSectionToggle} aria-expanded={membersOpen} aria-controls={membersId} onClick={() => { setMembersOpen((current) => !current) }}>
