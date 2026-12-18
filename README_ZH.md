@@ -7,11 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@nanmicoder/dsh-agent-teams"><img src="https://img.shields.io/npm/v/@nanmicoder/dsh-agent-teams?style=flat-square&amp;color=5B4CF0" alt="npm 版本"></a>
-  <a href="https://dshfind.com/zh/plugins/NanmiCoder/dsh-agent-teams?ref=badge"><img src="https://img.shields.io/badge/%E7%94%B1%20dshfind-%E6%8E%A8%E8%8D%90-FFD700?style=flat-square" alt="由 dshfind 推荐"></a>
-  <a href="https://dshfind.com/zh/plugins/NanmiCoder/dsh-agent-teams?ref=badge"><img src="https://dshfind.com/api/badge/NanmiCoder/dsh-agent-teams?lang=zh" alt="dshfind 评分"></a>
-  <a href="https://dshfind.com/zh/plugins/NanmiCoder/dsh-agent-teams?ref=badge"><img src="https://dshfind.com/api/badge/NanmiCoder/dsh-agent-teams?metric=downloads&amp;lang=zh" alt="dshfind 下载量"></a>
-  <a href="https://atomgit.com/NanmiCoder/dsh-agent-teams"><img src="https://atomgit.com/NanmiCoder/dsh-agent-teams/star/new_badge.svg" alt="AtomGit"></a>
+  <a href="https://github.com/yuanhuat/dsh-agent-teams/releases/latest"><img src="https://img.shields.io/github/v/release/yuanhuat/dsh-agent-teams" alt="GitHub Release"></a>
 </p>
 
 ## 一句话，拉起一支协作团队
@@ -26,35 +22,22 @@
 
 ## 安装
 
-需要 DeepSeek Harness `>= 0.1.2-alpha.2`（推荐 **`0.2.2-rc.5`**），完整测试清单见 [compatibility.json](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/compatibility.json)，更新记录见 [Releases](https://github.com/NanmiCoder/dsh-agent-teams/releases/latest)。
+**[AgentTeams v0.1.35](https://github.com/yuanhuat/dsh-agent-teams/releases/tag/v0.1.35)** 是本仓库的 GitHub 发行版，不是上游 npm 包。推荐使用 DeepSeek Harness 0.2.2-rc.5。原生 Codex 队员默认关闭，启用条件与配置见[使用说明](./docs/codex-members.md)。
 
 ### 桌面端
 
-在侧栏打开 **插件 → 添加插件**，输入下面的 npm 精确版本（**推荐**：安装后可直接在插件页开启原生**检查更新与一键在线升级**），安装后点击 **立即启用**，提示重启时重启应用即可：
-
-```text
-@nanmicoder/dsh-agent-teams@0.1.34
-```
-
-已通过 npm 安装的老用户，在 **插件** 页点 **刷新** 检查更新，选择 **0.1.34** 即可一键升级。
-
-> [!IMPORTANT]
-> - 首次从 npm 安装时请写明精确版本（`@0.1.34`）：桌面端自带的 pnpm 11 默认启用 24 小时发布等待期，新版发布首日不带版本号会装到上一个版本。桌面端内置独立的 Harness 内核，不受全局 CLI 影响。
-> - 如需尝鲜仓库最新代码或暂无法访问 npm 镜像，也可粘贴 `https://github.com/NanmiCoder/dsh-agent-teams` 安装；注意未固定 commit 的 Git 安装**不支持** DSH 原生在线更新（之前用 GitHub 地址安装的老用户，卸载后改用上方 npm 精确版本重装即可获得后续一键更新）。
+在「插件 → 添加插件」输入 `github:yuanhuat/dsh-agent-teams#v0.1.35`。若要固定到具体提交，请把标签替换为发行页对应的完整 40 位提交号。
 
 ### CLI / Web
 
-```sh
-# 1. 安装 DeepSeek Harness（已安装可跳过）
-npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+以下命令将发布标签解析为完整提交号，并更新 web 配置。请按需替换配置名称。
 
-# 2. 为对应 profile 安装插件（将 `web` 换成你实际使用的 profile）
-dsh plugin --profile web add --save-exact @nanmicoder/dsh-agent-teams@0.1.34
-# 或直接从 GitHub 安装：
-# dsh plugin --profile web add github:NanmiCoder/dsh-agent-teams
+```sh
+sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0.1.35 | cut -f1)
+[ "${#sha}" -eq 40 ] && dsh plugin --profile web add "github:yuanhuat/dsh-agent-teams#$sha"
 ```
 
-**安装或升级后，务必重启该 profile 的 Harness 进程并刷新浏览器。** 若镜像源尚未同步，可在命令后追加 `--registry=https://registry.npmjs.org`。源码构建、Alpha 测试或 `0.1.0-*` / `0.1.1-*` 旧宿主见[维护指南](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/maintenance-workflow.md)。
+**安装后重启对应的 DSH 进程并刷新浏览器。** DSH 0.2.2-rc.5 的 Git 更新要求安装来源与目标均固定到同一仓库的完整提交号。只写仓库名或标签不会自动跟踪新版本；发布 GitHub Release 也不会刷新已有安装。
 
 ## 第一次使用
 
@@ -87,7 +70,7 @@ dsh plugin --profile web add --save-exact @nanmicoder/dsh-agent-teams@0.1.34
 | `maxMembers` | `8` | 单个团队的成员人数上限 |
 | `slashCommand` | `true` | 设为 `false` 可关闭 `/agent-teams` 入口，仅保留自然语言触发 |
 
-`toolPolicies`、`fallback`、`executionPrompt`、命名多角色 `profiles` 与质量门禁见 [docs/usage.md](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/usage.md)。
+`toolPolicies`、`fallback`、`executionPrompt`、命名多角色 `profiles` 与质量门禁见 [docs/usage.md](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/usage.md)。
 
 ## 已知限制
 
@@ -99,10 +82,10 @@ dsh plugin --profile web add --save-exact @nanmicoder/dsh-agent-teams@0.1.34
 
 | 指南 | 内容 |
 | --- | --- |
-| [使用指南](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/usage.md) | 架构、14 个工具、状态机、`toolPolicies`、多角色 `profiles`、Web UI 与质量门禁 |
-| [维护与发布](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/maintenance-workflow.md) | 源码安装、Alpha 测试、兼容策略与旧宿主处理 |
-| [验证指南](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/verification-guide.md) | 离线、组合、真实 e2e 与 GUI 验证 |
-| [插件开发与 Skill](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | DSH 插件开发指南；安装 Skill：`npx skills add NanmiCoder/dsh-agent-teams --skill dsh-plugin-development` |
+| [使用指南](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/usage.md) | 架构、14 个工具、状态机、`toolPolicies`、多角色 `profiles`、Web UI 与质量门禁 |
+| [维护与发布](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/maintenance-workflow.md) | 源码安装、Alpha 测试、兼容策略与旧宿主处理 |
+| [验证指南](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/verification-guide.md) | 离线、组合、真实 e2e 与 GUI 验证 |
+| [插件开发与 Skill](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | DSH 插件开发指南；安装 Skill：`npx skills add NanmiCoder/dsh-agent-teams --skill dsh-plugin-development` |
 
 ```sh
 pnpm install && pnpm build && pnpm verify

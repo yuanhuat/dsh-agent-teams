@@ -7,11 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@nanmicoder/dsh-agent-teams"><img src="https://img.shields.io/npm/v/@nanmicoder/dsh-agent-teams?style=flat-square&amp;color=5B4CF0" alt="npm version"></a>
-  <a href="https://dshfind.com/en/plugins/NanmiCoder/dsh-agent-teams?ref=badge"><img src="https://img.shields.io/badge/recommended%20by-dshfind-FFD700?style=flat-square" alt="Recommended by dshfind"></a>
-  <a href="https://dshfind.com/en/plugins/NanmiCoder/dsh-agent-teams?ref=badge"><img src="https://dshfind.com/api/badge/NanmiCoder/dsh-agent-teams?lang=en" alt="dshfind score"></a>
-  <a href="https://dshfind.com/en/plugins/NanmiCoder/dsh-agent-teams?ref=badge"><img src="https://dshfind.com/api/badge/NanmiCoder/dsh-agent-teams?metric=downloads&amp;lang=en" alt="dshfind downloads"></a>
-  <a href="https://atomgit.com/NanmiCoder/dsh-agent-teams"><img src="https://atomgit.com/NanmiCoder/dsh-agent-teams/star/new_badge.svg" alt="AtomGit"></a>
+  <a href="https://github.com/yuanhuat/dsh-agent-teams/releases/latest"><img src="https://img.shields.io/github/v/release/yuanhuat/dsh-agent-teams" alt="GitHub Release"></a>
 </p>
 
 ## One prompt, a coordinated team
@@ -26,35 +22,22 @@ Compared with built-in sub-agents, it adds:
 
 ## Install
 
-Requires DeepSeek Harness `>= 0.1.2-alpha.2` (recommended: **`0.2.2-rc.5`**). See the [tested host matrix](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/compatibility.json) and [latest release notes](https://github.com/NanmiCoder/dsh-agent-teams/releases/latest).
+**[AgentTeams v0.1.35](https://github.com/yuanhuat/dsh-agent-teams/releases/tag/v0.1.35)** is a GitHub release of this fork, not an upstream npm release. The recommended DeepSeek Harness host is 0.2.2-rc.5. Native Codex members are opt-in; see [setup and prerequisites](./docs/codex-members.md).
 
 ### Desktop app
 
-Open **Plugins → Add plugin**, enter the pinned npm spec below (**recommended** — enables DSH's built-in **check for updates & one-click online upgrade** in Plugins), click **Enable now**, and restart if prompted:
-
-```text
-@nanmicoder/dsh-agent-teams@0.1.34
-```
-
-Already installed from npm? Click **Refresh** in **Plugins** and select **0.1.34** to upgrade in place.
-
-> [!IMPORTANT]
-> - Always include the exact version (`@0.1.34`) on a fresh npm install: Desktop's pnpm 11 enforces a 24-hour release-age policy, so unpinned names resolve to the previous release on day one. Desktop manages its bundled Harness independently of the global CLI.
-> - To try the latest Git commit directly (or if npm is unreachable), you can paste `https://github.com/NanmiCoder/dsh-agent-teams` instead — note that unpinned Git installs do **not** get DSH's built-in online update button (if you previously installed via GitHub URL, uninstall and reinstall with the pinned npm spec above to enable future one-click updates).
+Enter `github:yuanhuat/dsh-agent-teams#v0.1.35` in **Plugins → Add plugin**. To pin a commit, replace the tag with the release's full 40-character commit SHA.
 
 ### CLI / Web
 
-```sh
-# 1. Install DeepSeek Harness (skip if already installed)
-npm install --global @deepseek-ai/dsh@0.2.2-rc.5
+Resolve the release tag to its full commit and update the web profile (replace web if needed):
 
-# 2. Add AgentTeams to your profile (replace `web` with your active profile)
-dsh plugin --profile web add --save-exact @nanmicoder/dsh-agent-teams@0.1.34
-# Or install directly from GitHub:
-# dsh plugin --profile web add github:NanmiCoder/dsh-agent-teams
+```sh
+sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0.1.35 | cut -f1)
+[ "${#sha}" -eq 40 ] && dsh plugin --profile web add "github:yuanhuat/dsh-agent-teams#$sha"
 ```
 
-**Restart that profile's Harness process and refresh the browser after installing or upgrading.** If a registry mirror has not synced yet, append `--registry=https://registry.npmjs.org`. For source builds, Alpha testing, or `0.1.0-*` / `0.1.1-*` hosts, see the [maintenance guide](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/maintenance-workflow.md).
+**Restart that profile's DSH process and refresh the browser.** Git updates on DSH 0.2.2-rc.5 require full commit pins for both the installed and target specs of the same repository. Neither a branch nor a tag tracks updates automatically. Creating a GitHub release does not refresh an existing installation.
 
 ## First run
 
@@ -87,7 +70,7 @@ Works out of the box. Override defaults under `agent-teams` in your profile's `c
 | `maxMembers` | `8` | Maximum members per team |
 | `slashCommand` | `true` | Set `false` to disable `/agent-teams` and keep natural-language triggers only |
 
-For `toolPolicies`, `fallback`, `executionPrompt`, named multi-role `profiles`, and quality gates, see [docs/usage.md](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/usage.md).
+For `toolPolicies`, `fallback`, `executionPrompt`, named multi-role `profiles`, and quality gates, see [docs/usage.md](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/usage.md).
 
 ## Limits
 
@@ -99,10 +82,10 @@ For `toolPolicies`, `fallback`, `executionPrompt`, named multi-role `profiles`, 
 
 | Guide | Covers |
 | --- | --- |
-| [Usage guide](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/usage.md) | Architecture, 14 tools, state machine, `toolPolicies`, named `profiles`, Web UI, and quality gates |
-| [Maintenance & release](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/maintenance-workflow.md) | Source installation, Alpha testing, compatibility policy, and older hosts |
-| [Verification guide](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/verification-guide.md) | Offline, composition, real e2e, and GUI verification |
-| [Plugin development & Skill](https://github.com/NanmiCoder/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | DSH plugin guide; install the skill with `npx skills add NanmiCoder/dsh-agent-teams --skill dsh-plugin-development` |
+| [Usage guide](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/usage.md) | Architecture, 14 tools, state machine, `toolPolicies`, named `profiles`, Web UI, and quality gates |
+| [Maintenance & release](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/maintenance-workflow.md) | Source installation, Alpha testing, compatibility policy, and older hosts |
+| [Verification guide](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/verification-guide.md) | Offline, composition, real e2e, and GUI verification |
+| [Plugin development & Skill](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | DSH plugin guide; install the skill with `npx skills add NanmiCoder/dsh-agent-teams --skill dsh-plugin-development` |
 
 ```sh
 pnpm install && pnpm build && pnpm verify
