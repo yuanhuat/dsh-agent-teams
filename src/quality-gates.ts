@@ -746,6 +746,7 @@ export function excludedFindingsOf(
 
 /** Captain-only amendment payload: replacement values for contract fields. */
 export interface ContractAmendmentInput {
+  findingSourceTaskIds?: string[]
   objective?: string
   acceptance?: string[]
   verify?: string[]
@@ -760,7 +761,7 @@ export interface AmendTaskContractResult {
   revision?: TaskRevision
 }
 
-const AMENDABLE_CONTRACT_FIELDS = ['objective', 'acceptance', 'verify', 'inScope', 'outOfScope'] as const
+const AMENDABLE_CONTRACT_FIELDS = ['objective', 'acceptance', 'verify', 'inScope', 'outOfScope', 'findingSourceTaskIds'] as const
 
 /**
  * Controlled contract amendment (the pure rule; tooling keeps it
@@ -796,6 +797,13 @@ export function amendTaskContract(
   }
   const next: Record<string, unknown> = {}
   const previous: Record<string, unknown> = {}
+  if (input.findingSourceTaskIds !== undefined) {
+    if (task.kind !== 'repair' || task.status !== 'pending' || !nonemptyStringList(input.findingSourceTaskIds)) {
+      return { ok: false, error: 'Only pending repairs may bind finding sources' }
+    }
+    next.findingSourceTaskIds = input.findingSourceTaskIds
+    previous.findingSourceTaskIds = task.findingSourceTaskIds
+  }
   if (input.objective !== undefined) {
     if (!nonemptyString(input.objective)) {
       return { ok: false, error: 'amended objective must be a non-empty string' }

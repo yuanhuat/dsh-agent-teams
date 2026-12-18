@@ -334,7 +334,8 @@ await test('claim_task no longer advertises the deprecated assignee parameter (f
   try {
     const claim = fixture.definitions.find(definition => definition.name === 'agent_teams_claim_task')
     assert.ok(claim, 'claim_task must be registered')
-    assert.deepEqual(Object.keys(claim.parameters.properties), ['task_id'])
+    assert.deepEqual(Object.keys(claim.parameters.properties), ['task_id', 'refresh_context', 'attempt_id', 'context_source', 'context_field', 'context_offset'])
+    assert.ok(!Object.hasOwn(claim.parameters.properties, 'assignee'))
     assert.equal(claim.parameters.additionalProperties, undefined)
   } finally {
     await fixture.dispose()
@@ -477,4 +478,28 @@ test('real Harness tool schema passes layered create and staged replacement thro
     assert.equal(edit.isError, false, JSON.stringify(edit))
     assert.deepEqual((await fixture.loadTeam('limits')).limits, { maxMembers: 4 })
   } finally { await fixture.dispose() }
+})
+
+await test('current owner can page a completed ancestor, but not another branch or attempt', async () => {
+  const {fixture,fixer,teamId}=await mountRunningTeam()
+  try {
+    const team=await fixture.loadTeam(teamId)
+    const [task,peer]=team.tasks
+    const done=(id,output,dependencies=[])=>({...peer,id,status:'completed',attempt:1,attemptId:'capability-'+id,subject:id,dependencies,output})
+    team.tasks.push(done('t4','old-context'),done('t5','direct-context',['t4']),done('t6','unrelated-secret'))
+    team.taskSeq=6;task.dependencies=['t5']; await fixture.saveTeam(team)
+    const claim=extra=>fixture.executeTool(fixer,'agent_teams_claim_task',{task_id:'t1',...extra})
+    const first=await claim({});assert.equal(first.isError,false,JSON.stringify(first))
+    const attempt_id=first.value.attempt_id
+    assert.match(first.value.task_details,/direct-context/);assert.doesNotMatch(first.value.task_details,/old-context|unrelated-secret/)
+    const status=await fixture.executeTool(fixer,'agent_teams_status',{})
+    assert.equal(status.isError,false,JSON.stringify(status));assert.doesNotMatch(JSON.stringify(status),/unrelated-secret|capability-t[456]|old-context|captain-attempt-1/)
+    const foreign=await claim({attempt_id,context_source:'t6'});assert.equal(foreign.isError,true)
+    assert.equal((await claim({attempt_id:'stale',context_source:'t4'})).isError,true)
+    const read=await claim({attempt_id,context_source:'t4'});assert.equal(read.isError,false,JSON.stringify(read))
+    assert.match(read.value.task_details,/old-context/)
+    assert.equal((await claim({attempt_id,context_source:'t4'})).isError,true)
+    const refreshed=await claim({attempt_id,refresh_context:true});assert.equal(refreshed.isError,false);assert.match(refreshed.value.task_details,/direct-context/)
+    assert.equal((await fixture.loadTeam(teamId)).tasks[0].contextReads.pages.length,1)
+  }finally{await fixture.dispose()}
 })

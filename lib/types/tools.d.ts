@@ -17,9 +17,11 @@ import type { ModelSwitchRequest } from './members.ts';
 import { type MemberToolPolicy } from './tool-policies.ts';
 import type { ArtifactSnapshot } from './types.ts';
 import { type TeamState, type TeamTask } from './types.ts';
+import { type ContextConfig } from './task-context.ts';
 export { steerCaptainReport } from './members.ts';
 /** Resolved plugin config consumed by the tools. */
 export interface ToolsConfig {
+    context?: ContextConfig['context'];
     execution?: ExecutionConfig['execution'];
     codex?: CodexConfig;
     /** State directory name under the captain's workspace. */

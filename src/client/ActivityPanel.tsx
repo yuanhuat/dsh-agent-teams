@@ -61,6 +61,7 @@ import {
 } from './activity-monitor.ts'
 import { RuntimeControls } from './RuntimeControls.tsx'
 import { MemberInspector } from './MemberInspector.tsx'
+import { TaskContextStats } from './TaskContextStats.tsx'
 import { limitFields } from './execution-limits.ts'
 import { CommunicationFeed } from './CommunicationFeed.tsx'
 import { contextPressurePercent, formatTokenCount, isTeamPaused, stalledTaskState, totalTokensOf } from './team-running.ts'
@@ -659,6 +660,7 @@ function DependencyMap({ tasks, members, team, t, discarded = false, workspace =
                 ? t('task.detail.noDownstream')
                 : t('task.detail.unlocks', { tasks: formatTaskIds(dependents.map((task) => task.id), t) })}</span>
             </span>
+            <TaskContextStats key={detailTask.id} stats={detailTask.contextStats} t={t} />
           </section>
         </>
       )}

@@ -25,6 +25,7 @@ import {
   totalTokensOf,
 } from './team-running.ts'
 import { memberArtUrl } from './artwork.ts'
+import { TaskContextStats } from './TaskContextStats.tsx'
 import theme from './ThemeTokens.module.css'
 import css from './MemberInspector.module.css'
 
@@ -318,6 +319,7 @@ export function MemberInspector({
                     </select>
                   </label>
                 )}
+                <TaskContextStats stats={task.contextStats} t={t} />
               </div>
             ))}
           </div>

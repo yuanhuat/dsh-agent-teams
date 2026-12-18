@@ -109,7 +109,12 @@ import {
   type MemberRuntimeConfig,
 } from './members.ts'
 import { TERMINAL_TASK_STATUSES, type TeamMember, type TeamMessage, type TeamState, type TeamTask } from './types.ts'
-import { collectCompletedDependencyOutputs, formatDependencyOutputs, installTeamScheduler } from './scheduler.ts'
+import { installTeamScheduler } from './scheduler.ts'
+import { withoutResidentRules, buildContext, chars, contextPolicy, contextText, measure, rememberStat, validateContextConfig, type ContextConfig } from './task-context.ts'
+import { readContext } from './context-reader.ts'
+import { memberText } from './context-projection.ts'
+import { canReuseReceipt } from './context-receipts.ts'
+import { evidenceFor } from './context-evidence.ts'
 import { installMailboxAdmission, isCurrentMail, mailboxContent, mailboxPrompt, readCurrentMailboxLocked } from './mailbox.ts'
 import { resolveTeamProfile } from './profiles.ts'
 import { forkLineageNote, leadIdentityOf, leadIdentityOfAsync, nearestLiveLead, sessionLeadsTeam, sessionLeadsTeamAsync } from './lineage.ts'
@@ -118,6 +123,7 @@ export { steerCaptainReport } from './members.ts'
 
 /** Resolved plugin config consumed by the tools. */
 export interface ToolsConfig {
+  context?: ContextConfig['context']
   execution?: ExecutionConfig['execution']
   codex?: CodexConfig
   /** State directory name under the captain's workspace. */
@@ -515,15 +521,33 @@ function memberOpenTask(team: TeamState, memberName: string, exceptTaskId?: stri
     && (task.status === 'claimed' || task.status === 'in_progress'))
 }
 
-function taskDetails(team: TeamState, task: TeamTask): string {
-  return [task.subject, task.description ?? '',
-    `Kind: ${task.kind ?? 'work'}`,
-    `Objective: ${task.objective ?? ''}`,
-    `In scope: ${(task.inScope ?? []).join(', ')}; Out of scope: ${(task.outOfScope ?? []).join(', ')}`,
-    `Acceptance: ${(task.acceptance ?? []).join('; ')}`,
-    `Verify: ${(task.verify ?? []).join('; ')}`,
-    `Dependency results:\n${formatDependencyOutputs(collectCompletedDependencyOutputs(team.tasks, task.id))}`,
-  ].join('\n')
+type ClaimOptions = { context_source?: string; context_field?: string; context_offset?: number; refresh_context?: boolean; attempt_id?: string }
+
+function claimText(value: { task_id: string; status: string; attempt: number; assignee: string; attempt_id?: string; task_details: string }) {
+  return 'Task ' + value.task_id + ' claimed by ' + value.assignee + ' (attempt ' + value.attempt
+    + (value.attempt_id ? ', attempt_id ' + value.attempt_id : '') + ', status ' + value.status + ').\n' + value.task_details
+}
+
+function claimResult(team: TeamState, task: TeamTask, caller: Agent, assignee: string, args: ClaimOptions, config: ToolsConfig, existing: boolean) {
+  const workspace = workspaceOf(caller)
+  const policy = contextPolicy(config, workspace)
+  const member = team.members.find(m => m.name === assignee) ?? { id: caller.id, name: assignee, status: 'working' as const, joinedAt: 0 }
+  const address = args.context_source !== undefined || args.context_field !== undefined || args.context_offset !== undefined
+  if (args.attempt_id !== undefined && args.attempt_id !== task.attemptId) throw new Error('stale attempt for context request')
+  if (address && (!existing || !args.attempt_id || assignee === CAPTAIN_KEY)) throw new Error('Context lookup requires a current member attempt_id')
+  const context = buildContext(team, task, member, policy, workspace, config.executionPrompt)
+  if (context.blockers.length && !address) throw new Error(context.blockers.join('; '))
+  const reused = !address && existing && !args.refresh_context && canReuseReceipt(caller, team, task, context.fingerprint)
+  const details = address ? JSON.stringify(readContext(team, task, assignee, args.attempt_id!, {
+    sourceTaskId: args.context_source, field: args.context_field ?? 'output', offset: args.context_offset ?? 0,
+  }, policy)) : reused ? 'Context unchanged: ' + context.fingerprint + '. Direct inputs: ' + (task.dependencies.join(', ') || '(none)')
+    : contextText(context)
+  const result = { task_details: details, task_id: task.id, status: task.status, assignee, attempt: task.attempt ?? 0,
+    ...task.attemptId === undefined ? {} : { attempt_id: task.attemptId } }
+  const text = claimText(result)
+  if (chars(text) > policy.maxPromptChars) throw new Error('Required task context exceeds maxPromptChars; ask captain to shorten the assignment')
+  rememberStat(task, measure(text, task, 'dsh', address ? 'lookup' : 'claim', reused || address ? undefined : context, reused, address ? details : undefined))
+  return result
 }
 
 /** Captain work is immediate, not a durable scheduler lane: allow one unfinished takeover at a time. */
@@ -816,6 +840,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   // Own the lazy worker before any asynchronous tool/route callback can race
   // with unload. Late callbacks retain a closed service and fail safely.
   validateExecutionConfig(config)
+  validateContextConfig(config)
   const auditor = workspaceAuditor(ctx)
   installRetiredMemberGuard(ctx, config.stateDir)
   installMemberDelegationGuard(ctx, config.stateDir, config.memberMaxDepth ?? 0)
@@ -828,7 +853,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
   const attachCaptainInWorkspace = async (workspace: string, team: TeamState): Promise<Agent | undefined> => (
     resolveExistingCaptainAgent(ctx, team.captainSessionId, ` in "${workspace}"`)
   )
-  const scheduler = installTeamScheduler(ctx, { stateDir: config.stateDir, executionPrompt: config.executionPrompt, dispatch: dispatchMember })
+  const scheduler = installTeamScheduler(ctx, { contextConfig: config, stateDir: config.stateDir, executionPrompt: config.executionPrompt, dispatch: dispatchMember })
 
 
   const dispatchCodex = installCodex(ctx, config.codex, undefined, config)
@@ -842,13 +867,13 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         worker.status = 'idle'
         worker.lastError = error
         const applied = await applyTaskResult(ctx, captain, root, workspace, fresh, task, result)
-        const summary = [task.id + ' ' + task.status, task.output?.slice(0, 2000), applied.result.follow_up].filter(Boolean).join('\n')
+        const summary = [task.id + ' ' + task.status, (task.handoffSummary ?? task.output)?.slice(0, 2000), applied.result.follow_up].filter(Boolean).join('\n')
         notice = { ...createMessage(worker.name, CAPTAIN_KEY, summary), sourceTaskId: task.id,
           sourceAttemptId: attempt, sourceTaskStatus: task.status }
         await appendMailbox(root, team.id, CAPTAIN_KEY, notice)
       },
       async suspended(fresh, worker, task) {
-        notice = createMessage(worker.name, CAPTAIN_KEY, task.id + ': Codex guidance still unread. Resume to continue the same attempt.')
+        notice = createMessage(worker.name, CAPTAIN_KEY, task.id + ': ' + (worker.lastError ?? 'Codex suspended') + '. Check the task before resuming the same attempt.')
         await appendMailbox(root, fresh.id, CAPTAIN_KEY, notice)
       },
       async settled() {
@@ -893,7 +918,26 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           codexRoute(scoped.codex, member, workspaceOf(captain))
           return launchCodex(captain, root, team, member, attemptId)
         }
-        if (member.id !== '') return deliverToMember(ctx, captain, member.id, text, signal, mode)
+        const current = attemptId && team.tasks.find(t => t.attemptId === attemptId && t.assignee === member.name)
+        if (current && current.kind === 'integration' && evidenceFor(team, current, workspaceOf(captain)).blockers.length) return false
+        const resume = mode === 'queue' && attemptId && text.startsWith('[AgentTeams resumed]')
+          ? team.tasks.find(t => t.attemptId === attemptId && t.assignee === member.name) : undefined
+        const workspace = workspaceOf(captain)
+        const policy = contextPolicy(config, workspace)
+        const recovered = resume ? withoutResidentRules(buildContext(team, resume, member, policy, workspace, config.executionPrompt), member, false) : undefined
+        if (recovered && resume) {
+          if (recovered.blockers.length) throw new Error(recovered.blockers.join('; '))
+          text += '\n' + contextText(recovered)
+          if (chars(text) > policy.maxPromptChars) throw new Error('Required context exceeds maxPromptChars')
+        }
+        if (member.id !== '') {
+          const accepted = await deliverToMember(ctx, captain, member.id, text, signal, mode)
+          if (accepted && resume && recovered) {
+            rememberStat(resume, measure(text, resume, 'dsh', 'resume', recovered))
+            await writeTeam(root, team)
+          }
+          return accepted
+        }
         const activeRoute = effectiveMemberRoute(member)
         const selection = await resolveMemberLlmSelection(ctx, captain, {
           provider: activeRoute.provider || member.provider,
@@ -903,6 +947,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         }, signal)
         await spawnMember(ctx, memberRuntime(config), memberSelections, selection, captain, team, member, config.stateDir, signal, text, member.toolFilter, memberRelaxableDeny(config, member))
         orphan = { ...member }
+        if (resume && recovered) rememberStat(resume, measure(text, resume, 'dsh', 'resume', recovered))
         delete member.spawnError
         delete member.lastError
         await writeTeam(root, team)
@@ -1812,6 +1857,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       reviewedTaskId: { type: 'string', description: 'Existing AgentTeams implementation/repair task id. Required for kind=review; an external repository audit is kind=work.' },
       sourceTaskId: { type: 'string', description: 'Source implementation/artifact. Required for kind=repair.' },
       sourceFindingIds: { type: 'array', items: { type: 'string' }, description: 'Finding ids this repair must close.' },
+      findingSourceTaskIds: { type: 'array', items: {type:'string'}, description:'Failed gate IDs proving the repair findings, never scheduling dependencies.' },
       coverageOf: { type: 'array', items: { type: 'string' }, description: 'User-constraint / goal items this task covers.' },
       resume: { type: 'boolean', description: 'If true, clear halted in the same lock before creating the task.' },
       resumeReason: { type: 'string', description: 'Required non-empty reason when resume=true.' },
@@ -1915,9 +1961,15 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           ...input.reviewedTaskId === undefined ? {} : { reviewedTaskId: input.reviewedTaskId },
           ...input.sourceTaskId === undefined ? {} : { sourceTaskId: input.sourceTaskId },
           ...input.sourceFindingIds === undefined ? {} : { sourceFindingIds: input.sourceFindingIds },
+          ...input.findingSourceTaskIds === undefined ? {} : { findingSourceTaskIds: input.findingSourceTaskIds },
           ...input.coverageOf === undefined ? {} : { coverageOf: input.coverageOf },
         }
         fresh.taskSeq += 1
+        if (input.findingSourceTaskIds !== undefined && kind !== 'repair') throw new Error('findingSourceTaskIds is only valid for repairs')
+        if (kind === 'repair' && input.findingSourceTaskIds !== undefined) {
+          const { blockers } = evidenceFor(fresh, task, workspace)
+          if (blockers.length) throw new Error(blockers.join('; '))
+        }
         fresh.tasks.push(task)
         await writeTeam(stateRoot, fresh)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, captain.session), 'agent-teams/task-created', {
@@ -1991,6 +2043,8 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         }
         const targetMember = target === CAPTAIN_KEY ? undefined : requireMember(fresh, target)
         if (target === CAPTAIN_KEY) {
+          const blocked = evidenceFor(fresh, task, workspace).blockers
+          if (blocked.length) throw new Error(blocked.join('; '))
           const busy = captainOpenTask(fresh, task.id)
           if (busy !== undefined) {
             throw new Error(`captain is busy with ${busy.id}; complete or reassign it before taking over ${task.id}`)
@@ -2011,7 +2065,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           ? undefined
           : fresh.members.find(member => member.name === task.assignee && member.status !== 'removed')
         const progress = previousMember !== undefined && previousMember.name !== target && target !== CAPTAIN_KEY
-          ? task.output?.trim() : undefined
+          ? memberText(fresh)(task.output ?? '').trim() : undefined
         invalidateTaskAttempt(task, target, true)
         if (progress && previousMember !== undefined) {
           const text = progress.length <= HANDOFF_PROGRESS_LIMIT ? progress
@@ -2057,6 +2111,15 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           delete task.handoffFromMemberId
         }
         if (quiescenceError === undefined && target === CAPTAIN_KEY) {
+          const blockers = evidenceFor(fresh, task, workspace).blockers
+          if (blockers.length) {
+            // Drain succeeded. Do not strand a stale takeover behind a fence
+            // that no worker can ever finish draining again.
+            delete task.handoffId
+            task.contextBlocked = blockers.join('; ')
+            await writeTeam(stateRoot, fresh)
+            throw new Error(task.contextBlocked)
+          }
           beginTaskAttempt(task, CAPTAIN_KEY)
           // The captain is already in the turn that requested takeover; there
           // is no later member claim handshake to move claimed -> in_progress.
@@ -2093,6 +2156,11 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
     description: 'Members claim their own ready task or read their existing attempt_id. Captains must use reassign_task to assign and wake a member; claim_task does not dispatch work. A member cannot own a second unfinished task. The returned attempt_id is required for updates and becomes stale after retry/reassignment.',
     parameters: {
       task_id: { type: 'string', required: true, description: 'The task id to claim.' },
+      refresh_context: { type: 'boolean', description: 'Re-send full current contract and bounded direct inputs.' },
+      attempt_id: { type: 'string', description: 'Current attempt capability; required for context lookups.' },
+      context_source: { type: 'string', description: 'Authorized predecessor or quality source task ID, not a filename.' },
+      context_field: { type: 'string', enum: ['output','findings','changedPaths','acceptanceResults','commandsRun','reviewedArtifacts'] },
+      context_offset: { type: 'number', description: 'Next Unicode offset from the previous response, initially 0.' },
     },
     output: {
       schema: {
@@ -2109,7 +2177,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
       },
       render: (args, value) => [{
         type: 'text',
-        text: `Task ${value.task_id} claimed by ${value.assignee} (attempt ${value.attempt}${value.attempt_id ? `, attempt_id ${value.attempt_id}` : ''}, status ${value.status}).\n${value.task_details}`,
+        text: claimText(value),
       }],
     },
     async execute(args, exec) {
@@ -2155,14 +2223,9 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           if (assignee === undefined || task.assignee !== assignee) {
             throw new Error(`task ${task.id} is already claimed by "${task.assignee ?? 'nobody'}"`)
           }
-          return {
-            task_details: taskDetails(fresh, task),
-            task_id: task.id,
-            status: task.status,
-            assignee,
-            attempt: task.attempt ?? 0,
-            ...task.attemptId === undefined ? {} : { attempt_id: task.attemptId },
-          }
+          const result = claimResult(fresh, task, caller, assignee, args, config, true)
+          await writeTeam(stateRoot, fresh)
+          return result
         }
         const pending = unsatisfiedDependencies(fresh.tasks, task.dependencies)
         if (pending.length > 0) {
@@ -2178,6 +2241,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           throw new Error(`member "${assignee}" is busy with ${busy.id}; finish or reassign it first`)
         }
         const attemptId = beginTaskAttempt(task, assignee)
+        const result = claimResult(fresh, task, caller, assignee, args, config, false)
         await writeTeam(stateRoot, fresh)
         appendTeamEvent(ctx, captainSessionOf(ctx, fresh.captainSessionId, caller.session), 'agent-teams/task-updated', {
           teamId: fresh.id,
@@ -2185,14 +2249,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           status: task.status,
           assignee: task.assignee,
         })
-        return {
-          task_details: taskDetails(fresh, task),
-          task_id: task.id,
-          status: task.status,
-          assignee: task.assignee ?? '',
-          attempt: task.attempt ?? 0,
-          attempt_id: attemptId,
-        }
+        return result
       })
     },
   }))
@@ -2208,6 +2265,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         enum: ['in_progress', 'completed', 'failed', 'cancelled'],
         description: 'New status (in_progress, completed, failed, cancelled).',
       },
+      handoffSummary: { type: 'string', description: 'Optional short handoff for downstream members. Does not replace full output or required evidence.' },
       output: { type: 'string', description: 'For in_progress, record a short progress note for a replacement worker. The final result is immutable after completion/failure.' },
       evidence_note: { type: 'string', description: 'Append-only supplementary observation on a terminal task. Does not reopen work or change the original result.' },
       verdict: {
@@ -2347,6 +2405,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
     parameters: {
       task_id: { type: 'string', required: true, description: 'Task whose contract is being amended.' },
       reason: { type: 'string', required: true, description: 'Why the current contract is wrong; recorded in the revisions ledger.' },
+      findingSourceTaskIds: {type: 'array', items: {type:'string'}, description:'Bind failed review sources of a pending repair without adding DAG dependencies.' },
       objective: { type: 'string', description: 'Replacement objective.' },
       acceptance: { type: 'array', items: { type: 'string' }, description: 'Replacement acceptance criteria (full list, not a delta).' },
       verify: { type: 'array', items: { type: 'string' }, description: 'Replacement verification commands (full list, not a delta).' },
@@ -2383,6 +2442,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           throw new Error('Reassign and drain the active Codex attempt before amending its contract')
         }
         const input: ContractAmendmentInput = {
+          ...args.findingSourceTaskIds === undefined ? {} : { findingSourceTaskIds: args.findingSourceTaskIds },
           ...args.objective === undefined ? {} : { objective: args.objective },
           ...args.acceptance === undefined ? {} : { acceptance: args.acceptance },
           ...args.verify === undefined ? {} : { verify: args.verify },
@@ -2392,6 +2452,12 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         const result = amendTaskContract(fresh, task, normalizeBlankOptionalTaskFields(input), CAPTAIN_KEY, args.reason)
         if (!result.ok || result.task === undefined) {
           throw new Error(result.error ?? 'amend_task rejected by quality gates')
+        }
+        if (args.findingSourceTaskIds !== undefined) {
+          const { blockers } = evidenceFor(fresh, result.task, workspace)
+          if (blockers.length) throw new Error(blockers.join('; '))
+          delete task.contextBlocked
+          delete result.task.contextBlocked
         }
         Object.assign(task, result.task)
         task.updatedAt = Date.now()
@@ -2631,6 +2697,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         })
       const tasks = team.tasks.map((task) => ({
         id: task.id,
+        ...task.contextBlocked ? { context_blocked: task.contextBlocked } : {},
         subject: task.subject,
         status: task.status,
         assignee: task.assignee ?? '',
@@ -2712,7 +2779,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           content: mailboxContent(message),
           ts: message.ts,
         })),
-        member_inbox: ownInbox.map(message => ({ from: message.from, content: mailboxContent(message), ts: message.ts })),
+        member_inbox: ownInbox.map(message => ({ from: message.from, content: mailboxContent(message, false), ts: message.ts })),
         member_inboxes: memberInboxes,
         mailbox_warnings: mailboxWarnings,
         mailbox_warning_count: mailboxWarningCount,
@@ -2730,6 +2797,25 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
           if (recipient?.kind !== identity.kind || recipient.name !== identity.name) return
           await acknowledgeMailbox(stateRoot, team.id, recipient.name, acknowledged)
         })
+      }
+      if (identity.kind === 'member') {
+        const scrub = memberText(team)
+        const open = memberOpenTask(team, identity.name)
+        const owner = team.members.find(m => m.name === identity.name && m.status !== 'removed')
+        const context = open && owner ? buildContext(team, open, owner, contextPolicy(config, workspace), workspace, config.executionPrompt) : undefined
+        // Do not expose a captain's global verdict audit, branch output or capabilities.
+        return {
+          team_id: team.id, team_name: team.name, phase: result.phase, halted: result.halted, paused: result.paused,
+          viewer: identity.name, members: members.map(({name,role,status,activity}) => ({name,role,status,activity})),
+          tasks: tasks.map(t => ({
+            id: t.id, subject: scrub(t.subject), status: t.status, assignee: t.assignee,
+            ...t.id === open?.id ? { attempt: t.attempt, attempt_id: t.attempt_id, dependencies: t.dependencies, kind: t.kind } : {},
+          })),
+          ...context ? { current_context: contextText(context) } : {},
+          member_inbox: result.member_inbox.map(m => ({...m,content:scrub(m.content)})), captain_inbox: [], member_inboxes: {},
+          delivery: { ok: result.delivery.ok, blockers: [] },
+          mailbox_warning_count: mailboxWarningCount, mailbox_warnings: mailboxWarnings,
+        }
       }
       return result
     },
@@ -2992,7 +3078,7 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         ? undefined
         : fresh.members.find(member => member.name === task.assignee && member.status !== 'removed')
       const progress = previousMember !== undefined && previousMember.name !== target
-        ? task.output?.trim()
+        ? memberText(fresh)(task.output ?? '').trim()
         : undefined
       invalidateTaskAttempt(task, target, true)
       if (progress && previousMember !== undefined) {
@@ -3303,7 +3389,7 @@ async function initializeProfileTeam(input: {
 }
 
 type TaskResult = {
-  status?: import('./types.ts').TaskStatus; output?: string; verdict?: string; evidence_note?: string
+  status?: import('./types.ts').TaskStatus; output?: string; handoffSummary?: string; verdict?: string; evidence_note?: string
   findings?: unknown; acceptanceResults?: unknown; commandsRun?: unknown; changedPaths?: string[]
 }
 
@@ -3317,7 +3403,8 @@ function decodeCodexResult(text: string): TaskResult {
     || (v.changedPaths !== undefined && (!Array.isArray(v.changedPaths) || v.changedPaths.some(p => typeof p !== 'string')))) {
     throw new Error('Codex invalid result')
   }
-  return { status: v.status, output: v.output, verdict: v.verdict as string | undefined,
+  if (v.handoffSummary !== undefined && typeof v.handoffSummary !== 'string') throw new Error('Codex invalid handoff')
+  return { status: v.status, output: v.output, handoffSummary: v.handoffSummary, verdict: v.verdict as string | undefined,
     findings: v.findings, changedPaths: v.changedPaths as string[] | undefined,
     acceptanceResults: v.acceptanceResults, commandsRun: v.commandsRun }
 }
@@ -3326,6 +3413,10 @@ function decodeCodexResult(text: string): TaskResult {
 async function applyTaskResult(ctx: Context, caller: Agent, stateRoot: string, workspace: string,
   fresh: TeamState, task: TeamTask, args: TaskResult) {
   let followUpMessage: TeamMessage | undefined
+  if (task.kind === 'integration' && args.status === 'completed') {
+    const blocked = evidenceFor(fresh, task, workspace).blockers
+    if (blocked.length) throw new Error(blocked.join('; '))
+  }
   if (task.kind === 'review' && (args.status === 'completed' || args.verdict === 'pass')) {
     const independenceError = reviewAssigneeError(fresh.tasks, task.reviewedTaskId, task.assignee)
     if (independenceError !== undefined) throw new Error(independenceError)
@@ -3356,6 +3447,10 @@ async function applyTaskResult(ctx: Context, caller: Agent, stateRoot: string, w
   if (args.output !== undefined) {
     task.output = args.output
     delete task.handoffProgress
+  }
+  if (args.handoffSummary !== undefined) {
+    if (task.status !== 'completed' && task.status !== 'failed') throw new Error('handoffSummary requires a terminal result')
+    task.handoffSummary = args.handoffSummary.trim() || undefined
   }
   if (args.verdict !== undefined) task.verdict = args.verdict as ReviewVerdict
   if (findings !== undefined) task.findings = findings
@@ -3593,6 +3688,7 @@ function renderStatus(value: JsonValue): string {
     description?: string
     profile?: { name: string; protocol?: string; task_planning?: string }
     viewer: string
+    current_context?: string
     members: {
       name: string
       role: string
@@ -3605,7 +3701,7 @@ function renderStatus(value: JsonValue): string {
       effectiveTimeoutMs?: number
       spawn_error?: string
     }[]
-    tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; requires_write_approval?: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string }[]
+    tasks: { id: string; subject: string; status: string; assignee: string; dependencies: string[]; attempt: number; attempt_id: string; reassigning: boolean; context_blocked?: string; requires_write_approval?: boolean; seed_id?: string; output?: string; kind?: string; round?: number; verdict?: string; findings_open?: number; supplemental_evidence?: string; fixes?: string }[]
     captain_inbox: { from: string; content: string }[]
     member_inbox?: { from: string; content: string }[]
     member_inboxes: Record<string, { count: number; latest: string }>
@@ -3635,6 +3731,7 @@ function renderStatus(value: JsonValue): string {
     ...team.effectiveLimits ? ['Team limits: ' + JSON.stringify(team.effectiveLimits)] : [],
     ...team.limitsExceeded ? ['Owner limits exceeded: ' + team.limitsExceeded.join(', ')] : [],
     'Viewing as: ' + team.viewer,
+    ...team.current_context ? [team.current_context] : [],
     `Members (${team.members.length}):`,
     ...team.members.map((member) => {
       const route = member.provider && member.model ? ` · ${member.provider}/${member.model}` : ''
@@ -3646,10 +3743,11 @@ function renderStatus(value: JsonValue): string {
     }),
     `Tasks (${team.tasks.length}):`,
     ...team.tasks.map((task) => {
+      if (!task.dependencies) return '  - ' + task.id + ' [' + task.status + '] ' + task.subject + ' → ' + (task.assignee || 'unassigned')
       const deps = task.dependencies.length > 0 ? ` (deps: ${task.dependencies.join(',')})` : ''
       const output = task.output !== undefined ? `\n      output: ${task.output.slice(0, 300)}` : ''
       const evidence = task.supplemental_evidence ? `\n      Supplemental observations (original verdict unchanged): ${task.supplemental_evidence}` : ''
-      const handoff = task.reassigning ? ' (reassigning)' : task.requires_write_approval ? ' (needs Web write approval)' : ''
+      const handoff = task.context_blocked ? ' (blocked: ' + task.context_blocked + ')' : task.reassigning ? ' (reassigning)' : task.requires_write_approval ? ' (needs Web write approval)' : ''
       const seed = task.seed_id === undefined || task.seed_id === '' ? '' : ` seed ${task.seed_id}`
       const kind = task.kind ? ` ${task.kind}` : ''
       const round = task.round === undefined ? '' : ` r${task.round}`

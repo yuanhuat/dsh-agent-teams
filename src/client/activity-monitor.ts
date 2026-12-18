@@ -59,6 +59,28 @@ export interface ActivityMember {
   readonly telemetry?: ActivitySessionTelemetry
 }
 
+/** One context delivery, measured in Unicode code points by the host. */
+export interface ContextStat {
+  readonly delivery?: 'queued' | 'returned' | 'submitted' | 'failed'
+  readonly backend: 'dsh' | 'codex'
+  readonly attempt: number
+  readonly turn: number
+  readonly kind: 'assignment' | 'claim' | 'lookup' | 'continuation' | 'resume'
+  readonly totalChars: number
+  readonly contractChars: number
+  readonly rulesChars: number
+  readonly dependencyChars: number
+  readonly evidenceChars: number
+  readonly guidanceChars: number
+  readonly protocolChars: number
+  readonly directCount: number
+  readonly truncatedCount: number
+  readonly reused: boolean
+  readonly overBudget: boolean
+  readonly lookupChars: number
+  readonly at: number
+}
+
 /** One task row of a host snapshot. */
 export interface ActivityTask {
   readonly id: string
@@ -81,6 +103,7 @@ export interface ActivityTask {
   readonly writeContract?: string
   readonly requiresWriteApproval?: boolean
   readonly verdictStale?: string
+  readonly contextStats?: readonly ContextStat[]
   /** Durable last-write stamp; drives the finished-member ordering (issue #192). */
   readonly updatedAt?: number
 }

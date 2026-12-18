@@ -11,12 +11,14 @@ interface LimitLayer {
     ceilings?: LimitOverrides;
 }
 export interface WorkspacePolicy extends LimitLayer {
+    context?: Partial<import('./task-context.ts').ContextPolicy>;
     path: string;
     writable?: boolean;
     models?: string[];
     efforts?: string[];
 }
 export interface ExecutionConfig {
+    context?: Partial<import('./task-context.ts').ContextPolicy>;
     codex?: CodexConfig;
     maxMembers?: number;
     execution?: LimitLayer & {

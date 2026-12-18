@@ -22,18 +22,18 @@ Compared with built-in sub-agents, it adds:
 
 ## Install
 
-**[AgentTeams v0.1.36](https://github.com/yuanhuat/dsh-agent-teams/releases/tag/v0.1.36)** is a GitHub release of this fork, not an upstream npm release. The recommended DeepSeek Harness host is 0.2.2-rc.5. Native Codex members are opt-in; see [setup and prerequisites](./docs/codex-members.md).
+**[AgentTeams v0.1.37](https://github.com/yuanhuat/dsh-agent-teams/releases/tag/v0.1.37)** is a GitHub release of this fork, not an upstream npm release. The recommended DeepSeek Harness host is 0.2.2-rc.5. Native Codex members are opt-in; see [setup and prerequisites](./docs/codex-members.md).
 
 ### Desktop app
 
-Enter `github:yuanhuat/dsh-agent-teams#v0.1.36` in **Plugins → Add plugin**. To pin a commit, replace the tag with the release's full 40-character commit SHA.
+Enter `github:yuanhuat/dsh-agent-teams#v0.1.37` in **Plugins → Add plugin**. To pin a commit, replace the tag with the release's full 40-character commit SHA.
 
 ### CLI / Web
 
 Resolve the release tag to its full commit and update the web profile (replace web if needed):
 
 ```sh
-sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0.1.36 | cut -f1)
+sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0.1.37 | cut -f1)
 [ "${#sha}" -eq 40 ] && dsh plugin --profile web add "github:yuanhuat/dsh-agent-teams#$sha"
 ```
 
@@ -56,6 +56,8 @@ Start a team with `/agent-teams` (or plain natural language like *"Use AgentTeam
 </p>
 
 ## Configuration
+
+**Task handoffs** include the current contract, direct predecessors and required evidence. Members can request scoped history; the Web inspector reports per-event character counts. [Configuration and upgrade notes](./docs/task-context.md)
 
 **Scoped limits**: owners configure instance and workspace defaults and ceilings. Staged teams can override roster size, Codex concurrency, timeout and turns. Each CLI member can override its timeout. [Configuration and migration](./docs/codex-members.md#scoped-limits).
 

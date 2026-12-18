@@ -60,6 +60,8 @@ export interface TeamActivityMember {
 
 /** One task row of the activity snapshot. */
 export interface TeamActivityTask {
+  readonly contextStats?: readonly import('./task-context.ts').ContextStat[]
+  readonly contextBlocked?: string
   readonly id: string
   readonly subject: string
   readonly description?: string
@@ -369,6 +371,8 @@ export async function assembleTeamSnapshot(
       ...includePlanText ? { description: task.description ?? '' } : {},
       status: task.status,
       state: taskVisualState(task.status, task.dependencies, tasks),
+      ...task.contextStats?.length ? { contextStats: task.contextStats.slice(-32) } : {},
+      ...task.contextBlocked ? { contextBlocked: task.contextBlocked } : {},
       ...task.status === 'pending' && roster.some(m => m.name === task.assignee && needsWriteApproval(m, task))
         ? { requiresWriteApproval: state.phase !== 'staged', description: task.description ?? '',
             writeContract: JSON.stringify(codexContract(task), null, 2) } : {},

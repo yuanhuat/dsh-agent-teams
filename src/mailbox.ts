@@ -5,6 +5,8 @@ import { acknowledgeMailbox, CAPTAIN_KEY, discardMailboxMessages, findTeamByCapt
 import type { TeamMessage, TeamState } from './types.ts'
 import { findOwnSessionEvent, successfulSubagentSettlement } from './harness-compat.ts'
 import { leadIdentityOfAsync, sessionLeadsTeamAsync } from './lineage.ts'
+import { memberText } from './context-projection.ts'
+import { beginReceiptStep } from './context-receipts.ts'
 
 const PREFIX = 'AgentTeams inbox receipt: '
 
@@ -19,7 +21,8 @@ export function isCurrentMail(team: TeamState, message: TeamMessage): boolean {
 }
 
 /** Include structured provenance even in the status-tool fallback presentation. */
-export function mailboxContent(message: TeamMessage): string {
+export function mailboxContent(message: TeamMessage, captain = true): string {
+  if (!captain && message.sourceTaskId) return '[Source task ' + message.sourceTaskId + ']\n' + message.content
   return (message.sourceTaskId === undefined ? ''
     : `[Source task ${message.sourceTaskId}, attempt_id ${message.sourceAttemptId}${message.sourceTaskStatus === undefined ? '' : `, status=${message.sourceTaskStatus}`}]\n`) + message.content
 }
@@ -27,7 +30,7 @@ export function mailboxContent(message: TeamMessage): string {
 function mailboxBody(recipient: string, messages: readonly TeamMessage[]): string {
   return messages.map(message => recipient === CAPTAIN_KEY
       ? `AgentTeams message from member ${message.from}:\n\n${mailboxContent(message)}`
-      : `AgentTeams message from ${message.from}${message.attemptId === undefined ? '' : ` for task ${message.taskId}, attempt_id ${message.attemptId}`}:\n\n${mailboxContent(message)}`).join('\n\n')
+      : `AgentTeams message from ${message.from}${message.attemptId === undefined ? '' : ` for task ${message.taskId}, attempt_id ${message.attemptId}`}:\n\n${mailboxContent(message, false)}`).join('\n\n')
 }
 
 /** Read current mail while the caller holds the lock and has verified the team. */
@@ -72,6 +75,7 @@ function parseReceipt(text: string): Receipt | undefined {
 /** Only messages actually admitted to this recipient's step become read. */
 export function installMailboxAdmission(ctx: Context, stateDir: string): void {
   ctx.on('agent/pre-step', async (payload, next) => {
+    const admitAssignment = beginReceiptStep(payload)
     const decision = await next()
     if (decision.kind !== 'enter') return decision
     const root = join(payload.agent.session.header.cwd ?? process.cwd(), stateDir)
@@ -138,7 +142,9 @@ export function installMailboxAdmission(ctx: Context, stateDir: string): void {
             : team.members.find(member => member.name === receipt.recipient && member.status !== 'removed' && member.stopping !== true)?.id
           if (!isCaptainRecipient && recipientId !== payload.agent.id) return
           const selected = (await readMailbox(root, team.id, receipt.recipient)).filter(message => batch.ids.has(message.id))
+          const scrub = memberText(team)
           const current = selected.filter(message => message.readAt === undefined && isCurrentMail(team, message))
+            .map(m => isCaptainRecipient ? m : { ...m, content: scrub(m.content) })
           await discardMailboxMessages(root, team.id, receipt.recipient, selected.filter(message => !isCurrentMail(team, message)).map(message => message.id))
           await acknowledgeMailbox(root, team.id, receipt.recipient, current.map(message => message.id))
           batch.current = new Map(current.map(message => [message.id, message]))
@@ -174,6 +180,9 @@ export function installMailboxAdmission(ctx: Context, stateDir: string): void {
       { order: 'newest' })
       if (boundary?.type !== 'step/start') return { kind: 'reject' }
     }
+    // Never treat a mailbox body (including a failed pass-through batch) as
+    // an automatic assignment, even if someone quoted an authentic marker.
+    if (!inputs.some(({ batch }) => batch?.failed)) admitAssignment?.(admitted)
     return { ...decision, messages: admitted }
   })
 }

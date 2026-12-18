@@ -212,7 +212,7 @@ const ctx = {
       } else {
         for (const setup of continuableSetups) setup(child.ctx)
       }
-      deliveries.push({ childId: id, content: spec.request.prompt, mode: 'initial' })
+      deliveries.push({ childId: id, content: spec.request.prompt, persona: spec.request.persona, mode: 'initial' })
       return { childId: id, messageId: `initial-${childSeq}` }
     },
     async listChildren(parentId) {
@@ -476,9 +476,10 @@ try {
   const assignmentText = Array.isArray(firstAssignment?.content)
     ? firstAssignment.content.map(block => block.text ?? '').join('\n')
     : String(firstAssignment?.content ?? '')
-  check('first assignment includes team goal and protocol',
-    assignmentText.includes('ship a tiny demo')
-      && assignmentText.includes('Discuss, then implement'))
+  const incoming = (firstAssignment.persona || '') + '\n' + assignmentText
+  check('first assignment and persona carry team goal and protocol exactly once',
+    incoming.split('ship a tiny demo').length === 2
+      && incoming.split('Discuss, then implement').length === 2)
   const analystClaim = await call('agent_teams_claim_task', { task_id: firstSeed.id }, analyst)
   await call('agent_teams_update_task', { task_id: firstSeed.id, status: 'in_progress', attempt_id: analystClaim.attempt_id }, analyst)
   await call('agent_teams_update_task', {
@@ -1786,7 +1787,8 @@ try {
   const receivedProgress = retriedHandoff.tasks[0].handoffProgress
   check('retry delivers the bounded checkpoint to the intended successor',
     receivedProgress?.to === 'verifier' && receivedProgress.text === progressPrefix + '…'
-    && retriedText.includes(receivedProgress.text) && !retriedText.includes('outside the handoff budget'))
+    && retriedText.includes(handoffMarker) && retriedText.includes('[truncated]')
+    && !retriedText.includes(receivedProgress.text) && !retriedText.includes('outside the handoff budget'))
   await call('agent_teams_add_member', { name: 'relay', role: 'replacement worker' })
   await call('agent_teams_reassign_task', { task_id: batchTask.id, assignee: 'relay' })
   const relayTeam = await readTeam(stateRoot, 'batch-plan')

@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { TeamMember, TeamState, TeamTask } from './types.ts';
+import { type TaskContext } from './task-context.ts';
 import { runCodex } from './codex-runner.ts';
 import { type ExecutionConfig } from './execution-limits.ts';
 export interface CodexConfig {
@@ -52,6 +53,7 @@ export declare function planFingerprint(team: TeamState): string;
 export declare function writeGrant(task: TeamTask): string;
 export declare function needsWriteApproval(member: TeamMember, task: TeamTask): boolean;
 export declare function effectiveSandbox(member: TeamMember, task: TeamTask): NonNullable<TeamMember['sandbox']>;
+export declare function codexPrompt(context: TaskContext, worker: string, canRequest: boolean): string;
 export declare function codexRunning(team: TeamState, member: TeamMember): boolean;
 export declare function codexActivity(member: TeamMember): "idle" | "working";
 export declare function stopCodexMember(team: Pick<TeamState, 'captainSessionId' | 'id'>, member: TeamMember): Promise<void>;

@@ -29,6 +29,7 @@ export declare const inject: string[];
 export interface Config {
     /** Owner-level defaults and ceilings; workspace rules match exact canonical paths. */
     execution?: ExecutionConfig['execution'];
+    context?: ExecutionConfig['context'];
     /** Optional trusted Linux CLI executor. Disabled unless explicitly configured. */
     codex?: import('./codex-runtime.ts').CodexConfig;
     /**

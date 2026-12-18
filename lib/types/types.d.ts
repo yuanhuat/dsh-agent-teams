@@ -121,6 +121,16 @@ export interface TaskEvidence {
 }
 /** One task of a team's task list. */
 export interface TeamTask {
+    handoffSummary?: string;
+    contextStats?: import('./task-context.ts').ContextStat[];
+    contextReads?: import('./context-reader.ts').ContextReads;
+    pendingContext?: {
+        attempt: number;
+        sourceTaskId: string;
+        field: string;
+        offset?: number;
+    };
+    contextBlocked?: string;
     /** Stable task id from the profile template; absent for ad-hoc tasks. */
     profileSeedId?: string;
     /** Stable task id within the team (`t1`, `t2`, …). */

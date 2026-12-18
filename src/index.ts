@@ -63,6 +63,7 @@ export const inject = ['tools', 'llm', 'subagents', 'systemPrompt', 'agents']
 export interface Config {
   /** Owner-level defaults and ceilings; workspace rules match exact canonical paths. */
   execution?: ExecutionConfig['execution']
+  context?: ExecutionConfig['context']
   /** Optional trusted Linux CLI executor. Disabled unless explicitly configured. */
   codex?: import('./codex-runtime.ts').CodexConfig
   /**
@@ -143,6 +144,12 @@ const toolPolicyConfig = z.union([
   z.object({ allow: z.array(z.string()).min(1).required(), deny: z.array(z.string()).min(1).required() }),
 ])
 
+const contextSchema = z.union([z.const(undefined), z.object({
+  maxDependencyChars: z.natural().min(1), maxPerDependencyChars: z.natural().min(1),
+  maxTeamGoalChars: z.natural().min(1), maxProtocolChars: z.natural().min(1),
+  maxHandoffChars: z.natural().min(1), maxReadChars: z.natural().min(1),
+  maxReads: z.natural(), maxPromptChars: z.natural().min(1),
+})])
 const limitsSchema = z.object({
   maxMembers: z.natural().min(1),
   maxConcurrency: z.natural().min(1),
@@ -152,11 +159,13 @@ const limitsSchema = z.object({
 const modelSubset = z.union([z.const(undefined), z.array(z.string()).min(1)])
 
 export const Config: z<Config> = z.object({
+  context: contextSchema,
   execution: z.union([z.const(undefined), z.object({
     defaults: limitsSchema,
     ceilings: limitsSchema,
     workspaces: z.array(z.object({
       path: z.string().required(),
+      context: contextSchema,
       defaults: limitsSchema,
       ceilings: limitsSchema,
       models: modelSubset,
@@ -242,6 +251,7 @@ export function apply(ctx: Context, config: Config): void {
   const resolved: ToolsConfig = {
     codex: config.codex,
     execution: config.execution,
+    context: config.context,
     stateDir: config.stateDir ?? '.agent-teams',
     memberProvider: config.memberProvider ?? 'spawn',
     memberModel: config.memberModel,

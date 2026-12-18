@@ -13,12 +13,14 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
+import { type TaskContext, type ContextConfig, type DependencyOutput } from './task-context.ts';
 import type { TeamTask } from './types.ts';
 /** Per-dependency output cap in the assignment prompt. */
-export declare const DEPENDENCY_OUTPUT_MAX_CHARS = 2000;
+export declare const DEPENDENCY_OUTPUT_MAX_CHARS = 1000;
 /** Combined dependency-output budget in the assignment prompt. */
-export declare const DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS = 12000;
+export declare const DEPENDENCY_OUTPUTS_TOTAL_MAX_CHARS = 3000;
 export interface SchedulerConfig {
+    readonly contextConfig?: ContextConfig;
     readonly stateDir: string;
     readonly executionPrompt?: string;
     readonly dispatch?: (captain: Agent, teamId: string, memberName: string, text: string, signal: AbortSignal, mode: 'queue' | 'steer', attemptId?: string) => Promise<boolean>;
@@ -33,14 +35,10 @@ export interface TeamScheduler {
     /** Mark an already-resumed open attempt as owned so a post-resume kick never rotates its attemptId. */
     parkAttempt?(memberId: string, attemptId: string): void;
 }
-/** One completed recursive dependency shown to the assignee. */
-export interface DependencyOutput {
-    readonly id: string;
-    readonly subject: string;
-    readonly profileSeedId?: string;
-    readonly output?: string;
-}
+export type { DependencyOutput } from './task-context.ts';
 export interface DispatchTicket {
+    readonly payload?: string;
+    readonly context?: TaskContext;
     readonly taskId: string;
     readonly memberName: string;
     readonly memberId: string;
@@ -72,12 +70,8 @@ export interface DispatchTicket {
     readonly reviewedTaskId?: string;
     readonly findingSourceTaskIds?: readonly string[];
 }
-/**
- * Recursively collect `status=completed` ancestors of `taskId` in topological
- * order (dependencies before dependents). Cycles stop that branch only.
- */
+/** Public compatibility helper: never walk past the immediate predecessors. */
 export declare function collectCompletedDependencyOutputs(tasks: readonly TeamTask[], taskId: string, warn?: (message: string) => void): DependencyOutput[];
-/** Format completed-dependency outputs with per-item and total truncation. */
 export declare function formatDependencyOutputs(items: readonly DependencyOutput[]): string;
 export declare function assignmentPrompt(ticket: DispatchTicket, stateDir: string, teamId: string, workOrderWarnings?: readonly string[]): string;
 /** Install one scheduler and its member activity observer. */

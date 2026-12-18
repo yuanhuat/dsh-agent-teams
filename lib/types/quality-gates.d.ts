@@ -217,6 +217,7 @@ export declare function findingDerivedPaths(finding: ReviewFinding): string[];
 export declare function excludedFindingsOf(findings: readonly ReviewFinding[], pathExists?: (path: string) => boolean): ReviewFinding[];
 /** Captain-only amendment payload: replacement values for contract fields. */
 export interface ContractAmendmentInput {
+    findingSourceTaskIds?: string[];
     objective?: string;
     acceptance?: string[];
     verify?: string[];

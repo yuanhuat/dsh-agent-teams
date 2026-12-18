@@ -286,3 +286,66 @@ for (const via of ['tool', 'web']) test('ownerless handoff resumes through ' + v
   assert.equal((await f.load()).tasks[0].reassigning, false)
   first.resolve(complete('fixed')); await until(async () => (await f.load()).tasks[0].status === 'completed')
 })
+
+test('CLI sees only direct inputs and authorized history; observation counts match actual serialized input',fake,async t=>{
+  const f=await mount(t,{context:{maxReads:2,maxReadChars:5}})
+  await f.create([worker],[task,{id:'middle',subject:'second',assignee:'cli',dependencies:['one']},
+    {id:'last',subject:'last',assignee:'cli',dependencies:['middle']}]);await f.approve()
+  const a=await until(()=>requests[0]);a.resolve(complete('prior-ancestor'))
+  const b=await until(()=>requests[1]);assert.match(b.prompt,/prior-ancestor/)
+  b.resolve(JSON.stringify({status:'completed',output:'whole-record',handoffSummary:'just-summary'}))
+  const c=await until(()=>requests[2]);assert.doesNotMatch(c.prompt,/prior-ancestor|whole-record/);assert.match(c.prompt,/just-summary/)
+  const request=(offset)=>JSON.stringify({contextRequest:{sourceTaskId:'t1',field:'output',offset}})
+  c.resolve(request(0));const d=await until(()=>requests[3]);assert.match(d.prompt,/prior/);assert.doesNotMatch(d.prompt,/prior-ancestor/)
+  d.resolve(request(5));const e=await until(()=>requests[4]);assert.match(e.prompt,/-ance/);assert.match(e.prompt,/prior/);e.resolve(complete('done'))
+  const result=await until(async()=>{const row=(await f.load()).tasks[2];return row.status==='completed'?row:null})
+  assert.equal(result.contextReads.pages.length,2)
+  assert.deepEqual(result.contextStats.map(s=>s.kind),['assignment','lookup','lookup'])
+  for(const [index,s] of result.contextStats.entries()){
+    assert.equal(s.totalChars,Array.from(requests[index+2].prompt).length)
+    assert.equal(s.totalChars,s.contractChars+s.dependencyChars+s.rulesChars+s.evidenceChars+s.guidanceChars+s.protocolChars+s.lookupChars)
+    assert.equal(s.directCount,1)
+  }
+})
+
+test('a blocked contract skips to an independent assignment without taking the entire team offline',fake,async t=>{
+  const f=await mount(t,{context:{maxPromptChars:1800}})
+  await f.create([worker],[{...task,description:'X'.repeat(2100)},{id:'two',subject:'second',assignee:'cli'}]);await f.approve()
+  const b=await until(()=>requests[0]);assert.match(b.prompt,/second/);assert.doesNotMatch(b.prompt,/X{100}/)
+  const {tasks,runtimeControl}=await f.load();assert.equal(tasks[0].status,'pending');assert.equal(tasks[0].attempt,0)
+  assert.match(tasks[0].contextBlocked,/maxPromptChars/);assert.equal(runtimeControl.status,'running')
+  b.resolve(complete('ok'));await until(async()=> (await f.load()).tasks[1].status==='completed')
+})
+
+test('a failed page execution keeps the request pending without spending quota',fake,async t=>{
+  const f=await mount(t,{context:{maxReads:1}})
+  await f.create([worker],[task,{id:'two',subject:'second',assignee:'cli',dependencies:['one']}]);await f.approve()
+  const a=await until(()=>requests[0]);a.resolve(JSON.stringify({status:'completed',output:'long-record',handoffSummary:'short'}))
+  const b=await until(()=>requests[1]);b.resolve(JSON.stringify({contextRequest:{sourceTaskId:'t1',field:'output'}}))
+  const read=await until(()=>requests[2]);read.reject(new Error('runner failed'))
+  await until(async()=> (await f.load()).runtimeControl.status==='partial')
+  const paused=(await f.load()).tasks[1];assert.equal(paused.pendingContext.sourceTaskId,'t1');assert.equal(paused.contextReads,undefined)
+  await f.runtime.resumeTeam({...f.control,reason:'retry the same page'})
+  const invalid=await until(()=>requests[3]);assert.match(invalid.prompt,/long-record/);invalid.resolve('not valid JSON')
+  await until(async()=> (await f.load()).runtimeControl.status==='partial')
+  const retry=(await f.load()).tasks[1];assert.equal(retry.contextReads,undefined);assert.equal(retry.pendingContext.sourceTaskId,'t1')
+  await f.runtime.resumeTeam({...f.control,reason:'retry invalid CLI envelope'})
+  const next=await until(()=>requests[4]);assert.match(next.prompt,/long-record/);next.resolve(complete('ok'))
+  await until(async()=> (await f.load()).tasks[1].status==='completed')
+  const row=(await f.load()).tasks[1];assert.equal(row.contextReads.pages.length,1);assert.equal(row.pendingContext,undefined)
+})
+
+test('final turn retrieval waits for explicit resume, never duplicates the page or renews its budget',fake,async t=>{
+  const f=await mount(t,{context:{maxReads:1},execution:{defaults:{maxTurns:1}}})
+  await f.create([worker],[task,{id:'two',subject:'second',assignee:'cli',dependencies:['one']}]);await f.approve()
+  const a=await until(()=>requests[0]);a.resolve(JSON.stringify({status:'completed',output:'private-history',handoffSummary:'short'}))
+  const b=await until(()=>requests[1]);const attempt=(await f.load()).tasks[1].attemptId
+  const request=JSON.stringify({contextRequest:{sourceTaskId:'t1',field:'output'}})
+  b.resolve(request);await until(async()=> (await f.load()).runtimeControl.status==='partial')
+  const p=(await f.load()).tasks[1];assert.equal(p.pendingContext.sourceTaskId,'t1');assert.equal(p.contextReads,undefined)
+  await f.runtime.resumeTeam({...f.control,reason:'supplement approved'})
+  const next=await until(()=>requests[2]);assert.match(next.prompt,/private-history/);assert.doesNotMatch(next.prompt,/Only if needed/)
+  next.resolve(request);await until(async()=> (await f.load()).runtimeControl.status==='partial')
+  const row=(await f.load()).tasks[1];assert.equal(row.attemptId,attempt);assert.equal(row.contextReads.pages.length,1)
+  assert.equal(row.status,'in_progress');assert.equal(requests.length,3)
+})

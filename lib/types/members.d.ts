@@ -251,10 +251,9 @@ export declare function installMemberSelectionRuntime(ctx: Context, stateDir: st
  * Frozen at spawn: draft must already carry the Team goal and profile protocol.
  * @param team - the team the member joined.
  * @param member - the member record (name/role are read before spawning).
- * @param stateDir - configured state directory, so the member can locate the
- *   team files with its own file tools.
+ * @param _stateDir - retained for compatibility with existing callers.
  */
-export declare function memberPersona(team: TeamState, member: TeamMember, stateDir: string, executionPrompt?: string): string;
+export declare function memberPersona(team: TeamState, member: TeamMember, _stateDir: string, executionPrompt?: string): string;
 /**
  * The initial user message delivered when the member is created.
  * Counts non-terminal tasks already assigned to this member on the in-memory draft.

@@ -13,6 +13,8 @@
  * @module dsh-agent-teams/state
  */
 
+import { isContextReads } from './context-reader.ts'
+import { isStat } from './task-context.ts'
 import { isValidLimits } from './execution-limits.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -321,6 +323,10 @@ export function transitionError(current: TaskStatus, next: TaskStatus): string |
 
 /** Execution results belong to one attempt; a retry must produce its own evidence. */
 function clearAttemptResult(task: TeamTask): void {
+  delete task.handoffSummary
+  delete task.pendingContext
+  delete task.contextReads
+  delete task.contextBlocked
   task.output = undefined
   task.verdict = undefined
   task.findings = undefined
@@ -1081,6 +1087,9 @@ function coerceTeamState(value: unknown, expectedId: string): TeamState | undefi
     // pass drops out-of-contract numeric sentinels such as `line: -1`
     // (issue #188), so an already-written bad record self-heals on read.
     const cleaned = normalizeBlankOptionalTaskFields(task)
+    // Statistics are advisory. Ignore invalid rows rather than hiding old teams.
+    if (Array.isArray(cleaned.contextStats)) cleaned.contextStats = cleaned.contextStats.filter(isStat).slice(-32)
+    else delete cleaned.contextStats
     if (cleaned['profileSeedId'] !== undefined && (typeof cleaned['profileSeedId'] !== 'string' || cleaned['profileSeedId'].trim() === '')) {
       const next = { ...cleaned }
       delete next['profileSeedId']
@@ -1263,6 +1272,12 @@ function describeFindingDefect(finding: unknown): string | undefined {
 }
 export function isTeamTask(value: unknown): value is TeamTask {
   if (!isRecord(value)) return false
+  if (!isOptionalString(value.handoffSummary) || !isOptionalString(value.contextBlocked)) return false
+  if (value.contextReads !== undefined && !isContextReads(value.contextReads)) return false
+  if (value.pendingContext !== undefined && (!isRecord(value.pendingContext)
+    || !Number.isSafeInteger(value.pendingContext.attempt) || typeof value.pendingContext.field !== 'string'
+    || typeof value.pendingContext.sourceTaskId !== 'string'
+    || (value.pendingContext.offset !== undefined && !Number.isSafeInteger(value.pendingContext.offset)))) return false
   return typeof value['id'] === 'string'
     && isOptionalString(value['profileSeedId'])
     && (value['profileSeedId'] === undefined || value['profileSeedId'].trim() !== '')

@@ -43,6 +43,8 @@ export interface TeamActivityMember {
 }
 /** One task row of the activity snapshot. */
 export interface TeamActivityTask {
+    readonly contextStats?: readonly import('./task-context.ts').ContextStat[];
+    readonly contextBlocked?: string;
     readonly id: string;
     readonly subject: string;
     readonly description?: string;

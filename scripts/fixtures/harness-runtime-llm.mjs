@@ -79,7 +79,8 @@ class FixtureAdapter extends LlmAdapter {
                     const attempts = results.map(r => JSON.stringify(r).match(/attempt_id ([^,\s)]+)/)?.[1]);
                     if (results.some(r => !r || r.isError) || attempts.length !== 2 || !attempts[0] || attempts[0] !== attempts[1])
                         throw Error('Materialized blank/self claim must keep the same attempt capability');
-                    record({ event: 'materialized-claim-passed', sessionId: options.sessionId, attempt: attempts[0] });
+                    record({ event: 'materialized-claim-passed', sessionId: options.sessionId, attempt: attempts[0],
+                        compact: results.map(result => JSON.stringify(result).includes('Context unchanged:')) });
                 }
                 const attempt = toolText.match(/attempt_id ([^,\s)]+)/)?.[1];
                 if (!attempt)
