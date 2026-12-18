@@ -1,4 +1,8 @@
-# 项目维护 Skills
+# AgentTeams Skill 与项目维护 Skills
+
+**使用插件的用户**：只需 [AgentTeams](./agentteams/SKILL.md)（技能标识 `agentteams`），参见[中文安装说明](../README_ZH.md#agentteams-skill)或 [English quick start](../README.md#agentteams-skill)。这是本项目独立维护的用户技能，不属于下面的上游同步清单。其余技能面向插件维护者。
+
+## 维护目录
 
 本目录是 canonical source。`.dsh/skills/` 是完整文件镜像，`.agents/skills/` 通过相对符号链接供 Codex 发现。修改本项目自己的 skill 后运行 `pnpm sync:skill`；`pnpm verify:skill` 检查每个 skill 的正文、references、scripts、examples 和其他随附文件。
 

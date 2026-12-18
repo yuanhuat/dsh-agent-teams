@@ -10,9 +10,13 @@
   <a href="https://github.com/yuanhuat/dsh-agent-teams/releases/latest"><img src="https://img.shields.io/github/v/release/yuanhuat/dsh-agent-teams" alt="GitHub Release"></a>
 </p>
 
-## 一句话，拉起一支协作团队
+## AgentTeams · DeepSeek Harness 多智能体团队编排
 
-`dsh-agent-teams` 把当前 DeepSeek Harness 会话变成队长：自动拆解任务与依赖、分工给专业子 Agent，协作完成后汇总交付。
+**[安装 AgentTeams Skill](#agentteams-skill)** · [查看技能原文](https://github.com/yuanhuat/dsh-agent-teams/blob/main/skills/agentteams/SKILL.md) · [插件安装](#安装)
+
+用一句话让队长读懂项目、拆分依赖，安排文档研究、源码分析、开发、测试、独立审计和交付。队长负责调度和接收汇报，队员各自执行；你在 Web 面板确认分工和权限后再启动。
+
+**插件**提供真实的任务调度、审批和消息工具；**Skill** 教队长如何调用这些工具。可使用 DSH 队员，或在已授权的 Linux 环境使用原生 Codex CLI。
 
 相比 DSH 自带子 Agent，它多了 3 件事：
 
@@ -38,6 +42,38 @@ sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0
 ```
 
 **安装后重启对应的 DSH 进程并刷新浏览器。** DSH 0.2.2-rc.5 的 Git 更新要求安装来源与目标均固定到同一仓库的完整提交号。只写仓库名或标签不会自动跟踪新版本；发布 GitHub Release 也不会刷新已有安装。
+
+<a id="agentteams-skill"></a>
+
+## 使用 AgentTeams Skill
+
+先在当前 DSH 配置中[安装插件](#安装)。在**需要团队协作的项目根目录**执行以下命令，或手动把[单文件技能](https://github.com/yuanhuat/dsh-agent-teams/blob/main/skills/agentteams/SKILL.md)保存到 `.dsh/skills/agentteams/SKILL.md`。安装插件不会自动给其他项目安装 Skill；无需复制本仓库的维护技能。
+
+```sh
+(
+  set -eu
+  dest=.dsh/skills/agentteams
+  mkdir -p .dsh/skills
+  mkdir "$dest"
+  curl -fsSL https://raw.githubusercontent.com/yuanhuat/dsh-agent-teams/main/skills/agentteams/SKILL.md -o "$dest/SKILL.md"
+)
+```
+
+已有同名目录时命令会停止，避免覆盖。全局安装可改用 `$DSH_HOME/skills/agentteams/`（默认 `~/.dsh/skills/agentteams/`）。上面下载的是 main 版本；需要固定版本时把 URL 中的 main 换成已审阅且包含 Skill 的完整提交号。查看文件内容后，在 DSH 中打开项目并新建会话，发送：
+
+```text
+/agentteams 对照文档和源码审计当前项目。资料员和代码阅读员并行，独立核验员汇总。只读，先给我审核计划。
+```
+
+大型项目示例（需先[启用 Codex CLI 并配置可用模型和上限](./docs/codex-members.md)）：
+
+```text
+/agentteams 编排从需求到最终交付的完整项目。全部使用 Codex CLI，最多四人并行。
+Luna High 专职查资料和读代码，Astra High 编写实现与测试，Sol High 独立核验、审计和集成。
+队长只调度和接收汇报。先展示成员、任务依赖、权限和缺失能力，等我批准。
+```
+
+**两个入口不同**：`/agentteams` 是 Skill 的小写调用名；`/agent-teams` 是插件内置命令，不要求安装 Skill。若客户端不支持 Skill 斜杠调用，请发送「请加载 agentteams 技能，使用 AgentTeams 插件规划……」。角色不授予网络、Git 或设备权限；原生 CLI 的内置联网搜索默认不可用。
 
 ## 第一次使用
 
@@ -89,7 +125,7 @@ sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0
 | [使用指南](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/usage.md) | 架构、14 个工具、状态机、`toolPolicies`、多角色 `profiles`、Web UI 与质量门禁 |
 | [维护与发布](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/maintenance-workflow.md) | 源码安装、Alpha 测试、兼容策略与旧宿主处理 |
 | [验证指南](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/verification-guide.md) | 离线、组合、真实 e2e 与 GUI 验证 |
-| [插件开发与 Skill](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | DSH 插件开发指南；安装 Skill：`npx skills add NanmiCoder/dsh-agent-teams --skill dsh-plugin-development` |
+| [插件开发指南](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | 维护者专用的插件开发指南，不是上面的团队编排 Skill。 |
 
 ```sh
 pnpm install && pnpm build && pnpm verify

@@ -10,9 +10,13 @@
   <a href="https://github.com/yuanhuat/dsh-agent-teams/releases/latest"><img src="https://img.shields.io/github/v/release/yuanhuat/dsh-agent-teams" alt="GitHub Release"></a>
 </p>
 
-## One prompt, a coordinated team
+## AgentTeams · Project teams for DeepSeek Harness
 
-`dsh-agent-teams` turns your current DeepSeek Harness session into a captain that splits a goal into dependent tasks, assigns specialized sub-agents, and coordinates them into one consolidated result.
+**[Install the AgentTeams Skill](#agentteams-skill)** · [Read the skill](https://github.com/yuanhuat/dsh-agent-teams/blob/main/skills/agentteams/SKILL.md) · [Install the plugin](#install)
+
+Describe a goal. The captain maps dependencies and assigns research, code reading, implementation, tests, independent review and delivery. Inspect roles and permissions in the Web panel before work starts.
+
+The **plugin** supplies the scheduler, approval flow and messaging tools. The **skill** teaches the captain how to use them. Use DSH members or opt into native Codex CLI workers on a configured Linux host.
 
 Compared with built-in sub-agents, it adds:
 
@@ -38,6 +42,36 @@ sha=$(git ls-remote https://github.com/yuanhuat/dsh-agent-teams.git refs/tags/v0
 ```
 
 **Restart that profile's DSH process and refresh the browser.** Git updates on DSH 0.2.2-rc.5 require full commit pins for both the installed and target specs of the same repository. Neither a branch nor a tag tracks updates automatically. Creating a GitHub release does not refresh an existing installation.
+
+## AgentTeams Skill
+
+First [install the plugin](#install) in your active DSH profile. From the **target project's root**, run the following or save the [single skill file](https://github.com/yuanhuat/dsh-agent-teams/blob/main/skills/agentteams/SKILL.md) as `.dsh/skills/agentteams/SKILL.md`. Installing the plugin does not install this skill in other workspaces. You do not need the maintainer skills.
+
+```sh
+(
+  set -eu
+  dest=.dsh/skills/agentteams
+  mkdir -p .dsh/skills
+  mkdir "$dest"
+  curl -fsSL https://raw.githubusercontent.com/yuanhuat/dsh-agent-teams/main/skills/agentteams/SKILL.md -o "$dest/SKILL.md"
+)
+```
+
+An existing skill directory stops the command instead of overwriting it. For user-wide installation use `$DSH_HOME/skills/agentteams/` (default `~/.dsh/skills/agentteams/`). The URL tracks main; replace main with a reviewed full commit containing the skill to pin it. Inspect the text, open a fresh DSH session in that project and send:
+
+```text
+/agentteams Compare the API docs to this project. Run a docs reader and code reader in parallel, then have a separate verifier reconcile them. Read only; stage the plan for my review.
+```
+
+For a larger project, [configure Codex CLI workers, models and ceilings](./docs/codex-members.md) first:
+
+```text
+/agentteams Plan this whole project through delivery. Use only Codex CLI, at most four workers concurrently.
+Use Luna High for research, Astra High for implementation and test authoring, and Sol High for independent validation, audit and integration.
+The captain only coordinates and receives reports. Show dependencies, permissions and missing capabilities; wait for approval.
+```
+
+**Two entry points:** `/agentteams` invokes the skill. The plugin's native `/agent-teams` command works without it. If your client does not support skill gestures, ask “Load the agentteams skill and use the AgentTeams plugin to plan …”. A role does not grant network, Git or device access; native CLI built-in web search is disabled by default.
 
 ## First run
 
@@ -89,7 +123,7 @@ For `toolPolicies`, `fallback`, `executionPrompt`, named multi-role `profiles`, 
 | [Usage guide](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/usage.md) | Architecture, 14 tools, state machine, `toolPolicies`, named `profiles`, Web UI, and quality gates |
 | [Maintenance & release](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/maintenance-workflow.md) | Source installation, Alpha testing, compatibility policy, and older hosts |
 | [Verification guide](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/verification-guide.md) | Offline, composition, real e2e, and GUI verification |
-| [Plugin development & Skill](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | DSH plugin guide; install the skill with `npx skills add NanmiCoder/dsh-agent-teams --skill dsh-plugin-development` |
+| [Plugin development](https://github.com/yuanhuat/dsh-agent-teams/blob/main/docs/developing-dsh-plugins.md) | Maintainer guide, separate from the user-facing AgentTeams Skill above. |
 
 ```sh
 pnpm install && pnpm build && pnpm verify
