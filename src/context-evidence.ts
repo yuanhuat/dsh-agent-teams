@@ -3,7 +3,7 @@ import { statSync } from 'node:fs'
 import { readArtifactScopes, type ArtifactScopeRead } from './artifacts.ts'
 import {
   evaluateQualityCompletion, isArtifactDigest, isDefaultExcludedPath, isQualityKind, isVerdictKind,
-  normalizeWorkspacePath, reviewAssigneeError, taskKindOf, verdictAuditNotes,
+  normalizeWorkspacePath, reviewAssigneeError, taskKindOf, verdictAuditNotes, verificationTarget,
 } from './quality-gates.ts'
 import type { ArtifactDigest, TeamState, TeamTask } from './types.ts'
 
@@ -16,6 +16,7 @@ function implementation(task: TeamTask | undefined): task is TeamTask & { kind: 
 // Unlike a generic dependency, a missing explicit target cannot be replaced
 // by another implementation that happened to be an input to the same gate.
 function targetOf(gate: TeamTask, index: Index, unique = false): TeamTask | undefined {
+  if (gate.kind === 'verification' && (unique || gate.status === 'failed')) return verificationTarget(gate, index)
   const id = gate.reviewedTaskId ?? gate.sourceTaskId
   if (id !== undefined) return index.get(id)
   let target: TeamTask | undefined

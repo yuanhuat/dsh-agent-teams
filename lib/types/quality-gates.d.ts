@@ -172,7 +172,8 @@ export declare function isDefaultExcludedPath(path: string): boolean;
 export declare function classifyChangedPath(path: string, inScope?: readonly string[], outOfScope?: readonly string[]): PathClassification;
 export declare function collectChangedPaths(gitStatusText: string): string[];
 export declare function inScopeOverlap(left: readonly string[] | undefined, right: readonly string[] | undefined): string[];
-export declare function validateCreateTask(team: TeamState, input: CreateTaskInput): ValidateCreateTaskResult;
+/** checksOnlyGate is only supplied for a verified, existing automatic repair. */
+export declare function validateCreateTask(team: TeamState, input: CreateTaskInput, checksOnlyGate?: TeamTask): ValidateCreateTaskResult;
 export declare function evaluateQualityCompletion(task: TeamTask, update: QualityCompletionUpdate): QualityCompletionResult;
 /**
  * Derive the repair round's inScope from the findings that caused it.
@@ -281,6 +282,13 @@ export declare function artifactDriftDetails(recorded: readonly ArtifactDigest[]
 export declare function artifactDrift(recorded: readonly ArtifactDigest[] | undefined, current: readonly ArtifactDigest[] | undefined): string[];
 /** A partially enumerated scope is incomplete evidence, never a silent pass. */
 export declare function gapDrift(gaps: readonly ArtifactScopeGap[] | undefined): string[];
+/**
+ * Resolve failed verification evidence the same way during planning and
+ * dispatch. A legacy recheck may also depend on earlier revisions of its
+ * repair. Only the first write dependency (the original binding) and its
+ * explicit repair lineage are eligible; unrelated inputs stay ambiguous.
+ */
+export declare function verificationTarget(task: TeamTask, index: ReadonlyMap<string, TeamTask>): TeamTask | undefined;
 /**
  * The task a verdict is about: an explicit `reviewedTaskId`/`sourceTaskId`
  * first, otherwise the implementation/repair this gate depends on.

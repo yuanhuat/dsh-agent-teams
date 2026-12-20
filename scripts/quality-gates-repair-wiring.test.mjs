@@ -18,8 +18,90 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canDeclareDelivery, planQualityFollowUp } from '../lib/quality-gates.js'
+import { canDeclareDelivery, planQualityFollowUp, validateCreateTask } from '../lib/quality-gates.js'
 import { unsatisfiedDependencies } from '../lib/state.js'
+import { evidenceFor, repairGates } from '../lib/context-evidence.js'
+import { applyQualityFollowUp } from '../lib/tools.js'
+import { buildContext, defaultContext } from '../lib/task-context.js'
+
+test('generated rechecks keep the actual repair ID after adding supporting inputs', () => {
+  const source = implementation()
+  const gate = failedVerification({ id: 't2' })
+  const team = baseTeam([source, gate])
+  const [repair, check] = applyQualityFollowUp(team, gate).created
+  assert.equal(check.sourceTaskId, repair.id)
+  assert.equal(check.reviewedTaskId, undefined)
+  Object.assign(repair, { status: 'completed', attempt: 1 })
+  const supporting = implementation({ id: 'helper' })
+  team.tasks.push(supporting)
+  Object.assign(check, { status: 'failed', attempt: 1, dependencies: [supporting.id, repair.id, source.id],
+    findings: failedReview().findings, updatedAt: Date.now() })
+  const [next] = applyQualityFollowUp(team, check).created
+  assert.equal(next.sourceTaskId, repair.id)
+  assert.deepEqual(next.dependencies, [repair.id])
+  const evidence = evidenceFor(team, next)
+  assert.deepEqual(evidence.blockers, [])
+  assert.deepEqual(evidence.sources.map(t => t.id), [repair.id, check.id])
+})
+
+test('legacy rechecks with a repair and its ancestors supply usable evidence', () => {
+  for (const findings of [undefined, failedReview().findings]) {
+    const source = implementation()
+    const first = implementation({ id: 't2', kind: 'repair', sourceTaskId: source.id, dependencies: [source.id] })
+    const last = implementation({ id: 't3', kind: 'repair', sourceTaskId: first.id, dependencies: [first.id] })
+    const note = { id: 't4', kind: 'work', status: 'completed', dependencies: [] }
+    const gate = failedVerification({ id: 't5', round: 2, dependencies: [last.id, source.id, note.id, first.id], findings })
+    const team = baseTeam([source, first, last, note, gate])
+    const [next] = applyQualityFollowUp(team, gate).created
+    assert.equal(next.sourceTaskId, last.id)
+    assert.deepEqual(evidenceFor(team, next).blockers, [])
+    const handoff = buildContext(team, next, team.members[0], defaultContext)
+    assert.deepEqual(handoff.blockers, [])
+    if (findings) assert.match(handoff.evidence, /"id":"F1"/)
+    gate.reviewedAttempt = 0
+    assert.ok(evidenceFor(team, next).blockers.length, 'stale target')
+    delete gate.reviewedAttempt
+    first.sourceTaskId = last.id
+    first.dependencies = [last.id]
+    assert.ok(evidenceFor(team, next).blockers.length, 'cyclic source links')
+  }
+})
+
+test('checks-only verification repairs can be edited but not invented or reused after a retry', () => {
+  const gate = failedVerification({ id: 't2' })
+  const team = baseTeam([implementation(), gate])
+  const [repair] = applyQualityFollowUp(team, gate).created
+  const before = baseTeam(team.tasks.filter(task => task !== repair))
+  const index = new Map(team.tasks.map(task => [task.id, task]))
+  const [bound] = repairGates(repair, index)
+  assert.equal(validateCreateTask(before, repair).ok, false)
+  assert.equal(validateCreateTask(before, repair, bound).ok, true)
+  gate.findings = failedReview().findings
+  gate.updatedAt = repair.createdAt + 1
+  assert.equal(repairGates(repair, index), undefined)
+  assert.equal(validateCreateTask(before, repair, bound).ok, false)
+})
+
+test('a stale, missing or conflicting explicit target never falls back to another input', () => {
+  for (const fields of [{ sourceTaskId: 'absent' }, { sourceTaskId: 't1', reviewedAttempt: 0 },
+    { sourceTaskId: 't1', reviewedTaskId: 't2' }]) {
+    const gate = failedVerification(fields)
+    const team = baseTeam([implementation(), implementation({ id: 't2' }), gate])
+    assert.deepEqual(planQualityFollowUp(team, gate).created, [])
+  }
+})
+
+test('unrelated implementations must not produce an unclaimable guessed repair', () => {
+  const gate = failedVerification({ dependencies: ['t1', 't2'] })
+  const team = baseTeam([implementation(), implementation({ id: 't2' }), gate])
+  const plan = planQualityFollowUp(team, gate)
+  assert.equal(plan.escalated, true)
+  assert.deepEqual(plan.created, [])
+  const guessed = { kind: 'repair', id: 't4', createdAt: 10, dependencies: ['t1'], sourceTaskId: 't1',
+    findingSourceTaskIds: [gate.id], sourceFindingIds: [], status: 'pending' }
+  assert.ok(evidenceFor(team, guessed).blockers.length)
+})
+
 
 function member(name, role) {
   return { id: `member-${name}`, name, role, joinedAt: 0, status: 'idle' }

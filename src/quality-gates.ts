@@ -397,7 +397,12 @@ function dependencyClosureContains(
   return false
 }
 
-export function validateCreateTask(team: TeamState, input: CreateTaskInput): ValidateCreateTaskResult {
+/** checksOnlyGate is only supplied for a verified, existing automatic repair. */
+export function validateCreateTask(
+  team: TeamState,
+  input: CreateTaskInput,
+  checksOnlyGate?: TeamTask,
+): ValidateCreateTaskResult {
   const kind = input.kind ?? 'work'
   if (!(TASK_KINDS as readonly string[]).includes(kind)) {
     return { ok: false, error: `unknown task kind "${String(kind)}"` }
@@ -445,7 +450,10 @@ export function validateCreateTask(team: TeamState, input: CreateTaskInput): Val
     if (independenceError !== undefined) return { ok: false, error: independenceError }
   }
   if (kind === 'repair') {
-    if (!nonemptyString(input.sourceTaskId) || !nonemptyStringList(input.sourceFindingIds)) {
+    const checksOnly = checksOnlyGate?.kind === 'verification' && checksOnlyGate.status === 'failed'
+      && !input.sourceFindingIds?.length && !checksOnlyGate.findings?.some(item => !item.resolved)
+      && reviewedTargetOf(team, checksOnlyGate)?.id === input.sourceTaskId
+    if (!nonemptyString(input.sourceTaskId) || (!nonemptyStringList(input.sourceFindingIds) && !checksOnly)) {
       return { ok: false, error: 'repair tasks require sourceTaskId and at least one sourceFindingId' }
     }
     if (!team.tasks.some((item) => item.id === input.sourceTaskId)) {
@@ -1008,6 +1016,10 @@ export function planQualityFollowUp(
   }
 
   const target = reviewedTargetOf(team, closed)
+  if (kind === 'verification' && (!target || target.status !== 'completed' || target.reassigning
+    || (closed.reviewedAttempt !== undefined && closed.reviewedAttempt !== (target.attempt ?? 0)))) {
+    return escalate(`${closed.id} has no unambiguous current verification target; specify sourceTaskId`)
+  }
   const sourceId = closed.reviewedTaskId ?? closed.sourceTaskId ?? target?.id
   if (sourceId === undefined) return empty
   const source = team.tasks.find((item) => item.id === sourceId)
@@ -1069,6 +1081,7 @@ export function planQualityFollowUp(
       id: `verification-round-${nextRound}`,
       kind: 'verification',
       subject: `verification-round-${nextRound}`,
+      sourceTaskId: repair.id,
       assignee: checker,
       dependencies: [repair.id ?? `repair-round-${nextRound}`],
       round: nextRound,
@@ -1192,10 +1205,46 @@ export function gapDrift(gaps: readonly ArtifactScopeGap[] | undefined): string[
 }
 
 /**
+ * Resolve failed verification evidence the same way during planning and
+ * dispatch. A legacy recheck may also depend on earlier revisions of its
+ * repair. Only the first write dependency (the original binding) and its
+ * explicit repair lineage are eligible; unrelated inputs stay ambiguous.
+ */
+export function verificationTarget(task: TeamTask, index: ReadonlyMap<string, TeamTask>): TeamTask | undefined {
+  const id = task.reviewedTaskId ?? task.sourceTaskId
+  if (id !== undefined) {
+    if (task.sourceTaskId !== undefined && task.sourceTaskId !== id) return
+    const target = index.get(id)
+    return target && WRITE_KINDS.includes(taskKindOf(target)) ? target : undefined
+  }
+  const inputs = new Set(task.dependencies.filter(key => {
+    const input = index.get(key)
+    return input && WRITE_KINDS.includes(taskKindOf(input))
+  }))
+  const first = inputs.values().next().value
+  if (first === undefined) return
+  const target = index.get(first)
+  if (inputs.size === 1) return target
+  const seen = new Set<string>()
+  let current = target
+  while (current) {
+    if (seen.has(current.id) || current.status !== 'completed' || current.reassigning) return
+    seen.add(current.id)
+    inputs.delete(current.id)
+    if (current.kind === 'implementation') return inputs.size === 0 ? target : undefined
+    if (current.kind !== 'repair' || !current.sourceTaskId || !current.dependencies.includes(current.sourceTaskId)) return
+    current = index.get(current.sourceTaskId)
+  }
+}
+
+/**
  * The task a verdict is about: an explicit `reviewedTaskId`/`sourceTaskId`
  * first, otherwise the implementation/repair this gate depends on.
  */
 export function reviewedTargetOf(team: TeamState, task: TeamTask): TeamTask | undefined {
+  if (task.kind === 'verification' && task.status === 'failed') {
+    return verificationTarget(task, new Map(team.tasks.map(item => [item.id, item])))
+  }
   const explicit = task.reviewedTaskId ?? task.sourceTaskId
   if (explicit !== undefined) {
     const found = team.tasks.find((item) => item.id === explicit)

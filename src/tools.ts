@@ -114,7 +114,7 @@ import { withoutResidentRules, buildContext, chars, contextPolicy, contextText, 
 import { readContext } from './context-reader.ts'
 import { memberText } from './context-projection.ts'
 import { canReuseReceipt } from './context-receipts.ts'
-import { evidenceFor } from './context-evidence.ts'
+import { evidenceFor, repairGates } from './context-evidence.ts'
 import { installMailboxAdmission, isCurrentMail, mailboxContent, mailboxPrompt, readCurrentMailboxLocked } from './mailbox.ts'
 import { resolveTeamProfile } from './profiles.ts'
 import { forkLineageNote, leadIdentityOf, leadIdentityOfAsync, nearestLiveLead, sessionLeadsTeam, sessionLeadsTeamAsync } from './lineage.ts'
@@ -1078,7 +1078,12 @@ export function registerAgentTeamsTools(ctx: Context, config: ToolsConfig): Agen
         for (const mutation of mutations) {
           if (mutation.action !== 'update_task') continue
           const task = requireTask(fresh, mutation.taskId)
-          const validation = validateCreateTask({ ...fresh, tasks: fresh.tasks.filter(item => item.id !== task.id) }, task)
+          // A failed verification can generate a checks-only repair. Recheck
+          // its actual evidence, without relaxing manual create_task input.
+          const checksOnly = task.kind === 'repair' && !task.sourceFindingIds?.length
+            ? repairGates(task, new Map(fresh.tasks.map(item => [item.id, item])))?.[0]
+            : undefined
+          const validation = validateCreateTask({ ...fresh, tasks: fresh.tasks.filter(item => item.id !== task.id) }, task, checksOnly)
           if (!validation.ok) throw new Error(validation.error ?? 'edited task violates the quality contract')
         }
       } else fresh.planReviewState = 'awaiting_review'
@@ -3637,7 +3642,9 @@ export function applyQualityFollowUp(
       ...draft.outOfScope === undefined ? {} : { outOfScope: draft.outOfScope },
       ...draft.acceptance === undefined ? {} : { acceptance: draft.acceptance },
       ...draft.verify === undefined ? {} : { verify: draft.verify },
-      ...draft.sourceTaskId === undefined ? {} : { sourceTaskId: draft.sourceTaskId },
+      ...draft.sourceTaskId === undefined ? {} : {
+        sourceTaskId: draft.kind === 'verification' ? idBySubject.get(draft.sourceTaskId) ?? draft.sourceTaskId : draft.sourceTaskId,
+      },
       ...draft.sourceFindingIds === undefined ? {} : { sourceFindingIds: draft.sourceFindingIds },
       ...draft.findingSourceTaskIds === undefined ? {} : { findingSourceTaskIds: draft.findingSourceTaskIds },
       ...draft.reviewedTaskId === undefined ? {} : { reviewedTaskId: idBySubject.get(draft.reviewedTaskId) ?? draft.reviewedTaskId },
